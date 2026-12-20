@@ -98,7 +98,7 @@ export default async function SettingsPage() {
       <article className="card" id="receipt-inbox">
         <ReceiptInboxCard
           locale={locale}
-          initialAddress={receiptInboxAddress(fresh.receiptInboxToken)}
+          initialAddress={access.canWrite ? receiptInboxAddress(fresh.receiptInboxToken) : null}
           available={isReceiptInboxConfigured()}
         />
       </article>

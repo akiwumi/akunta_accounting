@@ -21,6 +21,15 @@
  *   Schemas: https://xmls.skatteverket.se/se/skatteverket/skattered/begaran/V1/Begaran.xsd
  *   and .../begaran/V1.1/Begaran.xsd (1.1 is for requests from 1 January 2027).
  *   Import rules: https://www.skatteverket.se/foretag/etjansterochblanketter/allaetjanster/schemalagerxml/rotochrutforetag/reglerforattimporterafiltillrotochrut.4.76a43be412206334b89800033198.html
+ * - Several buyers (read 2026-11-15): the people who own and use the home can
+ *   share the reduction, and the invoice should show how much each gets
+ *   ("Så fungerar rotavdraget"). The request has one case (Arende) per buyer
+ *   with that buyer's own amounts: "Om det är flera köpare är det viktigt att
+ *   du skriver varje köpares belopp separat" (SKV 4542, instructions for the
+ *   request form). Each buyer has their own yearly cap.
+ *   https://www.skatteverket.se/download/18.13948c0e18e810bfa0c5918/1716881487097/4542-04.pdf
+ * - Currency: Skatteverket pays in kronor and every amount in the request is
+ *   in whole kronor, so an invoice with ROT or RUT is in SEK.
  */
 
 import { round2 } from "@/lib/accounting/math";
@@ -250,7 +259,12 @@ export type RotRutErrorCode =
   | "too_many"
   | "mixed_years"
   | "nothing_ready"
-  | "full_credit_only";
+  | "full_credit_only"
+  | "buyer_duplicate"
+  | "buyer_share"
+  | "buyer_name"
+  | "too_many_buyers"
+  | "buyer_no_allowance";
 
 export class RotRutError extends Error {
   constructor(
@@ -271,10 +285,12 @@ export function rotRutErrorText(code: RotRutErrorCode, locale: "sv" | "en"): str
         : "ROT and RUT require that the business is approved for F-tax (F-skatt). Change it under Settings if that is wrong.";
     case "accrual":
       return sv
-        ? "Rot och rut går ännu inte att använda med fakturametoden i Akunta, eftersom bokföringen av fakturor där inte är klar. Inget har sparats."
-        : "ROT and RUT cannot be used with the invoice method (fakturametoden) in Akunta yet, because invoice bookkeeping there is not finished. Nothing was saved.";
+        ? "Det här går inte för en faktura som bokfördes när den skapades (fakturametoden). Inget har sparats."
+        : "This is not possible for an invoice that was booked when it was created (fakturametoden). Nothing was saved.";
     case "currency":
-      return sv ? "En faktura med rot eller rut måste vara i svenska kronor." : "An invoice with ROT or RUT must be in Swedish kronor.";
+      return sv
+        ? "Rot och rut fungerar bara i svenska kronor. Skatteverket betalar ut i kronor och alla belopp i begäran anges i kronor. Byt valuta till SEK, eller ta bort rot eller rut för den här fakturan."
+        : "ROT and RUT only work in Swedish kronor. Skatteverket pays out in kronor and every amount in the request is in kronor. Change the currency to SEK, or turn off ROT or RUT for this invoice.";
     case "type":
       return sv ? "Välj rot eller rut." : "Choose ROT or RUT.";
     case "personnummer_format":
@@ -379,6 +395,20 @@ export function rotRutErrorText(code: RotRutErrorCode, locale: "sv" | "en"): str
         : "One file can only hold payments from the same year.";
     case "nothing_ready":
       return sv ? "Det finns inga fakturor som är redo att begäras." : "There are no invoices ready to be requested.";
+    case "buyer_duplicate":
+      return sv ? "Samma personnummer finns två gånger bland köparna." : "The same personnummer appears twice among the buyers.";
+    case "buyer_share":
+      return sv
+        ? "Köparnas andelar måste vara större än noll och tillsammans bli 100 %."
+        : "Each buyer's share must be above zero and the shares must add up to 100 %.";
+    case "buyer_name":
+      return sv ? "Skriv namnet på varje köpare." : "Enter the name of every buyer.";
+    case "too_many_buyers":
+      return sv ? `En faktura kan ha högst ${ROT_RUT_MAX_BUYERS} köpare.` : `An invoice can have at most ${ROT_RUT_MAX_BUYERS} buyers.`;
+    case "buyer_no_allowance":
+      return sv
+        ? "Ingen av köparna har något avdrag kvar i år, så det blir inget att begära från Skatteverket. Ta bort rot eller rut, eller kontrollera beloppen."
+        : "None of the buyers has any reduction left this year, so there is nothing to request from Skatteverket. Turn off ROT or RUT, or check the amounts.";
     case "full_credit_only":
       return sv
         ? "En faktura med rot eller rut kan bara krediteras i sin helhet innan Skatteverket har betalat ut. Kreditera hela fakturan och skapa en ny."
@@ -388,8 +418,29 @@ export function rotRutErrorText(code: RotRutErrorCode, locale: "sv" | "en"): str
 
 // ─── Buyer details ───────────────────────────────────────────────────────────
 
-export type RotRutBuyerInput = {
+/** Most buyers on one invoice. Households are usually one or two people. */
+export const ROT_RUT_MAX_BUYERS = 6;
+
+/** One buyer as typed in the form. */
+export type RotRutBuyerEntry = {
   personnummer: string;
+  /** Required when there is more than one buyer. */
+  name?: string;
+  /** Percent of the work and of the reduction, 0 to 100. Left out: an equal split. */
+  share?: number;
+  /**
+   * What the buyer has left of the yearly cap, as Skatteverket's e-service
+   * shows it. Left out: Akunta assumes the full cap minus what this business
+   * has already requested for the person this year.
+   */
+  allowanceLeft?: number | null;
+};
+
+export type RotRutBuyerInput = {
+  /** One buyer: the personnummer. Ignored when `buyers` is given. */
+  personnummer?: string;
+  /** Several buyers (or one, with a name). */
+  buyers?: RotRutBuyerEntry[];
   /** ROT only: a house (property designation) or a flat in a housing society. */
   housing?: "property" | "apartment";
   propertyDesignation?: string;
@@ -400,11 +451,23 @@ export type RotRutBuyerInput = {
   staffingAgency?: boolean;
 };
 
-/** What is stored in Invoice.rotRutDetailsJson. The only place the personnummer is kept. */
-export type RotRutDetails = {
-  v: 1;
+/** One buyer as stored. */
+export type RotRutBuyer = {
   /** Twelve digits. */
   personnummer: string;
+  name?: string;
+  /** Percent, the shares add up to 100. */
+  share: number;
+  /** This buyer's preliminary reduction in whole kronor. */
+  deduction: number;
+};
+
+/** What is stored in Invoice.rotRutDetailsJson. The only place personnummer are kept. */
+export type RotRutDetails = {
+  v: 2;
+  /** The first buyer's twelve digits (kept for older readers). */
+  personnummer: string;
+  buyers: RotRutBuyer[];
   housing?: "property" | "apartment";
   propertyDesignation?: string;
   /** "NNNNNN-NNNN" */
@@ -414,25 +477,70 @@ export type RotRutDetails = {
   staffingAgency: boolean;
   /** The rate the preliminary reduction was calculated with. */
   rate: number;
-  /** What Skatteverket actually paid, once registered. */
+  /** What Skatteverket actually paid, once registered (all buyers together). */
   payoutAmount?: number;
+};
+
+/** Validated buyers before the reduction is worked out. */
+export type ValidatedRotRutBuyers = Omit<RotRutDetails, "rate" | "buyers"> & {
+  buyers: (Omit<RotRutBuyer, "deduction"> & { allowanceLeft: number | null })[];
+};
+
+/** Equal shares that add up to exactly 100, two decimals: 3 buyers get 33.34, 33.33, 33.33. */
+export const equalRotRutShares = (count: number): number[] => {
+  if (count <= 0) return [];
+  const base = Math.floor(10_000 / count) / 100;
+  const shares = Array.from({ length: count }, () => base);
+  shares[0] = round2(100 - base * (count - 1));
+  return shares;
+};
+
+const validatePerson = (value: string, context: { year: number; performerId?: string | null; today?: Date }) => {
+  const person = parsePersonnummer(value ?? "", context.today);
+  if (!person.ok) throw new RotRutError(`personnummer_${person.reason}`);
+  if (context.performerId && toTwelveDigitId(context.performerId, context.today) === person.value) {
+    throw new RotRutError("buyer_is_seller");
+  }
+  if (person.birthYear > context.year - 18) throw new RotRutError("buyer_too_young");
+  return person.value;
 };
 
 export const validateRotRutBuyer = (
   type: RotRutType,
   input: RotRutBuyerInput,
   context: { year: number; performerId?: string | null; today?: Date }
-): Omit<RotRutDetails, "rate"> => {
-  const person = parsePersonnummer(input.personnummer ?? "", context.today);
-  if (!person.ok) throw new RotRutError(`personnummer_${person.reason}`);
-  if (context.performerId && toTwelveDigitId(context.performerId, context.today) === person.value) {
-    throw new RotRutError("buyer_is_seller");
-  }
-  if (person.birthYear > context.year - 18) throw new RotRutError("buyer_too_young");
+): ValidatedRotRutBuyers => {
+  const entries: RotRutBuyerEntry[] =
+    input.buyers && input.buyers.length > 0 ? input.buyers : [{ personnummer: input.personnummer ?? "" }];
+  if (entries.length > ROT_RUT_MAX_BUYERS) throw new RotRutError("too_many_buyers");
+
+  const several = entries.length > 1;
+  const given = entries.map((entry) => entry.share);
+  const anyGiven = given.some((share) => share !== undefined && share !== null);
+  const shares = anyGiven ? given.map((share) => round2(Number(share ?? 0))) : equalRotRutShares(entries.length);
+  if (shares.some((share) => !Number.isFinite(share) || share <= 0 || share > 100)) throw new RotRutError("buyer_share");
+  if (Math.abs(round2(shares.reduce((sum, share) => sum + share, 0)) - 100) > 0.005) throw new RotRutError("buyer_share");
+
+  const seen = new Set<string>();
+  const buyers = entries.map((entry, index) => {
+    const personnummer = validatePerson(entry.personnummer, context);
+    if (seen.has(personnummer)) throw new RotRutError("buyer_duplicate");
+    seen.add(personnummer);
+    const name = entry.name?.replace(/\s+/g, " ").trim().slice(0, 120) || undefined;
+    if (several && !name) throw new RotRutError("buyer_name");
+    const allowance = entry.allowanceLeft;
+    return {
+      personnummer,
+      ...(name ? { name } : {}),
+      share: shares[index],
+      allowanceLeft: allowance === undefined || allowance === null || !Number.isFinite(allowance) ? null : Math.max(0, Math.floor(allowance))
+    };
+  });
 
   const base = {
-    v: 1 as const,
-    personnummer: person.value,
+    v: 2 as const,
+    personnummer: buyers[0].personnummer,
+    buyers,
     subcontractor: Boolean(input.subcontractor),
     staffingAgency: Boolean(input.staffingAgency)
   };
@@ -451,14 +559,34 @@ export const validateRotRutBuyer = (
   return { ...base, housing: "property", propertyDesignation: designation };
 };
 
-export const parseRotRutDetails = (json: string | null | undefined): RotRutDetails | null => {
+/**
+ * Reads the stored details. Version 1 (one buyer, before several buyers were
+ * possible) becomes one buyer with the whole share; `deduction` is then the
+ * invoice's reduction, passed in by the caller.
+ */
+export const parseRotRutDetails = (json: string | null | undefined, deduction?: unknown): RotRutDetails | null => {
   if (!json) return null;
   try {
-    const parsed = JSON.parse(json) as Partial<RotRutDetails>;
-    if (!parsed || typeof parsed.personnummer !== "string") return null;
+    const parsed = JSON.parse(json) as Omit<Partial<RotRutDetails>, "buyers"> & { buyers?: (Partial<RotRutBuyer> | null)[] };
+    if (!parsed) return null;
+    const total = deduction === undefined || deduction === null ? 0 : Math.floor(Number(String(deduction)) + 1e-9);
+    const buyers: RotRutBuyer[] = Array.isArray(parsed.buyers)
+      ? parsed.buyers
+          .filter((buyer): buyer is Partial<RotRutBuyer> & { personnummer: string } => typeof buyer?.personnummer === "string")
+          .map((buyer) => ({
+            personnummer: buyer.personnummer,
+            ...(typeof buyer.name === "string" && buyer.name ? { name: buyer.name } : {}),
+            share: typeof buyer.share === "number" ? buyer.share : 0,
+            deduction: typeof buyer.deduction === "number" ? buyer.deduction : 0
+          }))
+      : typeof parsed.personnummer === "string"
+        ? [{ personnummer: parsed.personnummer, share: 100, deduction: Number.isFinite(total) ? total : 0 }]
+        : [];
+    if (buyers.length === 0) return null;
     return {
-      v: 1,
-      personnummer: parsed.personnummer,
+      v: 2,
+      personnummer: buyers[0].personnummer,
+      buyers,
       housing: parsed.housing === "apartment" || parsed.housing === "property" ? parsed.housing : undefined,
       propertyDesignation: parsed.propertyDesignation,
       brfOrgNumber: parsed.brfOrgNumber,
@@ -472,6 +600,10 @@ export const parseRotRutDetails = (json: string | null | undefined): RotRutDetai
     return null;
   }
 };
+
+/** "19121212-****, 19800101-****" for lists. */
+export const maskRotRutBuyers = (details: Pick<RotRutDetails, "buyers"> | null | undefined) =>
+  details && details.buyers.length > 0 ? details.buyers.map((buyer) => maskPersonnummer(buyer.personnummer)).join(", ") : "****";
 
 /** "Sollentuna Eken 12", or "Brf 769600-1234, lägenhet 1102". Empty for RUT. */
 export const rotRutPropertyText = (details: Pick<RotRutDetails, "housing" | "propertyDesignation" | "brfOrgNumber" | "apartmentNumber">, locale: "sv" | "en") => {
@@ -495,6 +627,25 @@ export type RotRutLine = {
   hours?: number | null;
 };
 
+export type RotRutBuyerShare = {
+  /** Percent. */
+  share: number;
+  /** What the buyer has left of the yearly cap for this type. Left out: the full cap. */
+  capLeft?: number | null;
+};
+
+export type RotRutBuyerResult = {
+  share: number;
+  /** The reduction before the cap, in whole kronor. */
+  uncapped: number;
+  /** What is requested for this buyer, in whole kronor. */
+  deduction: number;
+  /** The most this buyer could get. */
+  cap: number;
+  /** True when the cap cut this buyer's reduction. */
+  capped: boolean;
+};
+
 export type RotRutComputation = {
   type: RotRutType;
   rate: number;
@@ -505,11 +656,13 @@ export type RotRutComputation = {
   labourAmount: number;
   materialAmount: number;
   otherAmount: number;
-  /** The preliminary reduction in whole kronor: what is requested from Skatteverket. */
+  /** The preliminary reduction in whole kronor, all buyers together: what is requested from Skatteverket. */
   deduction: number;
-  /** True when the yearly cap cut the reduction on this invoice. */
+  /** True when a yearly cap cut the reduction on this invoice. */
   capped: boolean;
   customerPays: number;
+  /** Each buyer's part, in the order given. One buyer with the whole share when none were given. */
+  buyers: RotRutBuyerResult[];
 };
 
 /** Labour, material and other costs on the invoice, each including VAT. */
@@ -524,17 +677,63 @@ export const rotRutLineSums = (lines: RotRutLine[]) => {
 };
 
 /**
- * The preliminary reduction: the rate times the labour cost including VAT,
- * rounded down to whole kronor (the request takes no öre) and never above
- * the yearly cap for one person.
+ * Splits a whole-krona amount by percent shares. Every part but the last is
+ * rounded down; the last takes what is left, so the parts add up exactly.
  */
-export const computeRotRut = (input: { type: RotRutType; date: Date | string; lines: RotRutLine[] }): RotRutComputation => {
+export const splitWholeKronor = (total: number, shares: number[]): number[] => {
+  if (shares.length === 0) return [];
+  const sumShares = shares.reduce((sum, share) => sum + share, 0) || 1;
+  const parts = shares.map((share) => Math.floor((total * share) / sumShares + 1e-9));
+  const others = parts.slice(0, -1).reduce((sum, part) => sum + part, 0);
+  parts[parts.length - 1] = total - others;
+  return parts;
+};
+
+/**
+ * What one person has left of the yearly cap for this type, given what has
+ * already been requested for them this year. ROT and RUT share the total cap
+ * (75 000 kr in 2026), and ROT has its own lower cap (50 000 kr).
+ */
+export const rotRutCapLeft = (input: {
+  type: RotRutType;
+  date: Date | string;
+  usedRot: number;
+  usedRut: number;
+  /** What the person says is left, from Skatteverket's e-service. */
+  allowanceLeft?: number | null;
+}) => {
+  const rule = rotRutRuleFor(input.date);
+  const typeLeft = input.type === "ROT" ? rule.rotCap - input.usedRot : rule.rutCap - input.usedRut;
+  const totalLeft = rule.totalCap - input.usedRot - input.usedRut;
+  const stated = input.allowanceLeft === undefined || input.allowanceLeft === null ? Infinity : input.allowanceLeft;
+  return Math.max(0, Math.floor(Math.min(typeLeft, totalLeft, stated)));
+};
+
+/**
+ * The preliminary reduction: the rate times the labour cost including VAT,
+ * rounded down to whole kronor (the request takes no öre). With several
+ * buyers it is split by their shares, and each buyer's part stops at what
+ * that buyer has left of the yearly cap.
+ */
+export const computeRotRut = (input: {
+  type: RotRutType;
+  date: Date | string;
+  lines: RotRutLine[];
+  buyers?: RotRutBuyerShare[];
+}): RotRutComputation => {
   const rate = rotRutRateFor(input.type, input.date);
   const cap = rotRutCapFor(input.type, input.date);
   const { labourAmount, materialAmount, otherAmount, grossAmount } = rotRutLineSums(input.lines);
   // In öre and whole percent, so 30 % of 12 500,00 is exactly 3 750.
-  const uncapped = Math.floor((Math.round(labourAmount * 100) * Math.round(rate * 100)) / 10_000);
-  const deduction = Math.max(0, Math.min(uncapped, cap));
+  const uncapped = Math.max(0, Math.floor((Math.round(labourAmount * 100) * Math.round(rate * 100)) / 10_000));
+  const shares = input.buyers && input.buyers.length > 0 ? input.buyers : [{ share: 100 }];
+  const parts = splitWholeKronor(uncapped, shares.map((buyer) => buyer.share));
+  const buyers = shares.map((buyer, index) => {
+    const buyerCap = Math.min(cap, buyer.capLeft === undefined || buyer.capLeft === null ? cap : Math.max(0, Math.floor(buyer.capLeft)));
+    const deduction = Math.max(0, Math.min(parts[index], buyerCap));
+    return { share: buyer.share, uncapped: parts[index], deduction, cap: buyerCap, capped: parts[index] > buyerCap };
+  });
+  const deduction = buyers.reduce((sum, buyer) => sum + buyer.deduction, 0);
   return {
     type: input.type,
     rate,
@@ -544,8 +743,9 @@ export const computeRotRut = (input: { type: RotRutType; date: Date | string; li
     materialAmount,
     otherAmount,
     deduction,
-    capped: uncapped > cap,
-    customerPays: round2(grossAmount - deduction)
+    capped: buyers.some((buyer) => buyer.capped),
+    customerPays: round2(grossAmount - deduction),
+    buyers
   };
 };
 
@@ -666,18 +866,25 @@ export type RotRutCase = {
 };
 
 /**
- * The values of one request, in whole kronor. Material and other costs are
- * given as invoiced, including VAT. Hours are summed per type of work and
- * rounded to whole hours (at least 1).
+ * The values of the request, in whole kronor: one case per buyer, all with
+ * the invoice number. Material and other costs are given as invoiced,
+ * including VAT. Hours are summed per type of work and rounded to whole
+ * hours (at least 1).
+ *
+ * Several buyers: labour cost, material, other costs and hours are split by
+ * the buyers' shares (the parts add up to the invoice), and each case carries
+ * that buyer's own requested amount and what that buyer paid for the labour
+ * (SKV 4542: "skriv varje köpares belopp separat").
  */
-export const buildRotRutCase = (input: {
+export const buildRotRutCases = (input: {
   type: RotRutType;
   invoiceNumber: string;
   details: RotRutDetails;
+  /** The whole reduction. With one buyer, that buyer's part. */
   deduction: number;
   paymentDate: Date | string;
   lines: RotRutLine[];
-}): RotRutCase => {
+}): RotRutCase[] => {
   const labourLines = input.lines.filter((line) => line.labour);
   const types: string[] = [];
   for (const line of labourLines) {
@@ -685,7 +892,6 @@ export const buildRotRutCase = (input: {
   }
   const labourExact = round2(labourLines.reduce((sum, line) => sum + line.totalAmount, 0));
   const labourCost = Math.floor(labourExact + 1e-9);
-  const requestedAmount = Math.floor(input.deduction + 1e-9);
 
   let otherExact = 0;
   const materialByType = new Map<string, number>();
@@ -696,36 +902,44 @@ export const buildRotRutCase = (input: {
     if (type) materialByType.set(type, (materialByType.get(type) ?? 0) + line.totalAmount);
     else otherExact += line.totalAmount;
   }
+  const hoursByType = new Map(
+    types.map((type) => [type, labourLines.filter((line) => line.workType === type).reduce((sum, line) => sum + (line.hours ?? 0), 0)])
+  );
 
-  const works = types.map((type) => ({
-    type,
-    hours: Math.min(
-      999,
-      Math.max(
-        1,
-        Math.round(labourLines.filter((line) => line.workType === type).reduce((sum, line) => sum + (line.hours ?? 0), 0))
-      )
-    ),
-    material: Math.round(materialByType.get(type) ?? 0)
-  }));
+  const buyers = input.details.buyers?.length > 0 ? input.details.buyers : [{ personnummer: input.details.personnummer, share: 100, deduction: input.deduction }];
+  const shares = buyers.map((buyer) => (buyer.share > 0 ? buyer.share : 100 / buyers.length));
+  const single = buyers.length === 1;
+  const requested = single
+    ? [Math.floor(input.deduction + 1e-9)]
+    : buyers.map((buyer) => Math.floor(buyer.deduction + 1e-9));
+  const labourParts = splitWholeKronor(labourCost, shares);
+  const otherParts = splitWholeKronor(Math.round(otherExact), shares);
+  const materialParts = new Map(types.map((type) => [type, splitWholeKronor(Math.round(materialByType.get(type) ?? 0), shares)]));
 
   const apartment = input.type === "ROT" && input.details.housing === "apartment";
-  return {
+  return buyers.map((buyer, index) => ({
     invoiceNumber: input.invoiceNumber.slice(0, 20),
-    buyer: input.details.personnummer,
+    buyer: buyer.personnummer,
     propertyDesignation: input.type === "ROT" && !apartment ? input.details.propertyDesignation : undefined,
     apartmentNumber: apartment ? input.details.apartmentNumber : undefined,
     brfOrgNumber: apartment ? (toTwelveDigitId(input.details.brfOrgNumber) ?? undefined) : undefined,
-    works,
-    otherCost: Math.round(otherExact),
+    works: types.map((type) => ({
+      type,
+      hours: Math.min(999, Math.max(1, Math.round(((hoursByType.get(type) ?? 0) * shares[index]) / 100))),
+      material: (materialParts.get(type) as number[])[index]
+    })),
+    otherCost: otherParts[index],
     paymentDate: isoOf(input.paymentDate),
-    labourCost,
-    paidAmount: Math.max(0, labourCost - requestedAmount),
-    requestedAmount,
+    labourCost: labourParts[index],
+    paidAmount: Math.max(0, labourParts[index] - requested[index]),
+    requestedAmount: requested[index],
     subcontractor: input.details.subcontractor,
     staffingAgency: input.details.staffingAgency
-  };
+  }));
 };
+
+/** The case of the first (or only) buyer. */
+export const buildRotRutCase = (input: Parameters<typeof buildRotRutCases>[0]): RotRutCase => buildRotRutCases(input)[0];
 
 export type RotRutSchemaVersion = "1.0" | "1.1";
 

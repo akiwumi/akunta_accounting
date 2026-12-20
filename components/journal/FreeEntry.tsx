@@ -14,6 +14,8 @@ import {
   type PickerAccount,
   type PreviewEntryView
 } from "@/components/journal/shared";
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { formatMoney } from "@/lib/data/format";
 import { type Locale } from "@/lib/i18n/locale";
 
@@ -33,6 +35,7 @@ type Saved = { verificationNumber: number; description: string };
  */
 export const FreeEntry = ({ locale, accounts, today }: FreeEntryProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const sv = locale === "sv";
   const money = (value: number) => formatMoney(value, "SEK", sv ? "sv-SE" : "en-GB");
   const copy = sv
@@ -255,7 +258,10 @@ export const FreeEntry = ({ locale, accounts, today }: FreeEntryProps) => {
   };
 
   const amountStyle = { width: "100%", textAlign: "right" as const, fontVariantNumeric: "tabular-nums" as const };
-  const gridColumns = "minmax(160px, 1fr) minmax(84px, 140px) minmax(84px, 140px) 44px";
+  // The account column gives way first, so four columns still fit on a 375 px phone.
+  const gridColumns = "minmax(0, 1fr) minmax(72px, 140px) minmax(72px, 140px) 44px";
+
+  if (!canWrite) return <ReadOnlyNote locale={locale} />;
 
   return (
     <div
@@ -377,7 +383,7 @@ export const FreeEntry = ({ locale, accounts, today }: FreeEntryProps) => {
       </div>
 
       {vatWarning ? (
-        <div className="stack" role="alert" style={{ gap: 8, padding: 16, borderRadius: 12, background: "#fff5e8" }}>
+        <div className="stack" role="alert" style={{ gap: 8, padding: 16, borderRadius: 12, background: "var(--warn-soft)" }}>
           <strong style={{ color: "var(--warn)" }}>{copy.vatTitle}</strong>
           <p style={{ margin: 0, maxWidth: "80ch" }}>{copy.vatBody}</p>
           <label className="row" style={{ flexWrap: "nowrap", alignItems: "flex-start" }}>

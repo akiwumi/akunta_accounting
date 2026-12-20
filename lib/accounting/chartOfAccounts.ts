@@ -19,7 +19,6 @@ export const swedishSoleTraderDefaultAccounts: AccountSeed[] = [
 
   // ── EQUITY ──────────────────────────────────────────────────────────────
   { code: "2010", name: "Eget kapital (Owner Equity)", type: AccountTypes.EQUITY, isSystem: true },
-  { code: "2012", name: "Avräkning för skatter och avgifter (Owner Taxes and Charges)", type: AccountTypes.EQUITY },
   { code: "2013", name: "Övriga egna uttag (Owner Withdrawals)", type: AccountTypes.EQUITY },
   { code: "2018", name: "Övriga egna insättningar (Owner Deposits)", type: AccountTypes.EQUITY },
   { code: "2019", name: "Årets resultat (Current Year Result)", type: AccountTypes.EQUITY },
@@ -116,8 +115,8 @@ export const swedishSoleTraderDefaultAccounts: AccountSeed[] = [
   // ── DEPRECIATION ────────────────────────────────────────────────────────
   { code: "7810", name: "Avskrivningar immateriella anläggningstillgångar (Amortisation - Intangibles)", type: AccountTypes.EXPENSE },
   { code: "7832", name: "Avskrivningar inventarier (Depreciation - Equipment)", type: AccountTypes.EXPENSE },
-  { code: "7834", name: "Avskrivningar personbilar (Depreciation - Vehicles)", type: AccountTypes.EXPENSE },
-  { code: "7840", name: "Avskrivningar byggnader (Depreciation - Buildings)", type: AccountTypes.EXPENSE },
+  // BAS 2026: vehicles are depreciated on 7832 with other inventarier, buildings on 7821.
+  { code: "7821", name: "Avskrivningar på byggnader (Depreciation - Buildings)", type: AccountTypes.EXPENSE },
   { code: "7970", name: "Förlust avyttring inventarier (Loss on Disposal of Assets)", type: AccountTypes.EXPENSE },
 
   // ── FINANCIAL COSTS ─────────────────────────────────────────────────────

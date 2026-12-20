@@ -13,6 +13,8 @@ import {
 import { buildReminderMessage, reminderLawNote } from "@/lib/invoices/reminders";
 import { HintTip } from "@/components/ui/HintTip";
 import { useUserPreferences } from "@/components/providers/UserPreferencesProvider";
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 
 type SettingsFormProps = {
   locale: Locale;
@@ -298,6 +300,10 @@ export const SettingsForm = ({ initial, locale: uiLocale }: SettingsFormProps) =
 
   // Hints preference — read/write via DB-backed context
   const { hintsEnabled: hintsOn, setHintsEnabled: setHintsOn } = useUserPreferences();
+  // The business details are the owner's (PUT /api/settings is owner-only). Others
+  // still see the values. Waits for the session so an owner never sees it locked.
+  const { ready: sessionReady, isOwner } = useSessionInfo();
+  const locked = sessionReady && !isOwner;
 
   const needsPaymentLoad = initial.defaultPaymentTermsDays === undefined;
   useEffect(() => {
@@ -484,6 +490,8 @@ export const SettingsForm = ({ initial, locale: uiLocale }: SettingsFormProps) =
 
   return (
     <form className="stack" onSubmit={save}>
+      {locked ? <ReadOnlyNote locale={uiLocale} ownerOnly /> : null}
+      <fieldset className="stack" disabled={locked} style={{ border: 0, padding: 0, margin: 0, minWidth: 0 }}>
       {/* ── Business Basics ─────────────────────────────────────────── */}
       <label className="stack">
         {copy.businessName}
@@ -912,6 +920,7 @@ export const SettingsForm = ({ initial, locale: uiLocale }: SettingsFormProps) =
           />
         </label>
       </div>
+      </fieldset>
 
       {/* ── Help hints preference ───────────────────────────────────── */}
       <div className="hintsToggleRow">
@@ -930,11 +939,13 @@ export const SettingsForm = ({ initial, locale: uiLocale }: SettingsFormProps) =
         </button>
       </div>
 
-      <div className="row">
-        <button type="submit" disabled={saving}>
-          {saving ? copy.saving : copy.save}
-        </button>
-      </div>
+      {locked ? null : (
+        <div className="row">
+          <button type="submit" disabled={saving}>
+            {saving ? copy.saving : copy.save}
+          </button>
+        </div>
+      )}
 
       {error && <p className="error">{error}</p>}
       {success && <p className="success">{success}</p>}

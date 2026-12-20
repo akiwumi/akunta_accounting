@@ -8,9 +8,9 @@
  *  - A separate "settlement" posting moves the amount from AR/AP to bank when cash actually moves.
  */
 
-import { assertDateNotLocked } from "@/lib/accounting/ledger";
-import { type Prisma } from "@prisma/client";
+import { type Prisma, type PrismaClient } from "@prisma/client";
 
+import { assertDateNotLocked, writeLedgerAudit } from "@/lib/accounting/ledger";
 import { prisma } from "@/lib/db";
 import { round2 } from "@/lib/accounting/math";
 import { EntrySources, TransactionDirections, type EntrySource, type TransactionDirection } from "@/lib/domain/enums";
@@ -179,3 +179,155 @@ export const createSettlementTransaction = async (input: SettlementInput) => {
 };
 
 export { EntrySources, TransactionDirections };
+
+// ─── Invoice entries under fakturametoden ────────────────────────────────────
+//
+// The functions above use the shared client and fixed lines. Invoice entries
+// need several lines on accounts that depend on the VAT rate, and must be
+// written inside the caller's database transaction together with the invoice
+// row they belong to. lib/invoices/accrual.ts decides the lines; this writes
+// them.
+
+type InvoiceDb = Prisma.TransactionClient | PrismaClient;
+
+/** One journal line by account code. Exactly one of debit and credit is above zero. */
+export type AccrualLine = { code: string; debit: number; credit: number; note?: string };
+
+/**
+ * BAS accounts invoice entries use that the default chart may lack. Created
+ * for the business the first time one is needed (kontoplan BAS 2026, bas.se).
+ */
+const INVOICE_ACCOUNT_SEEDS: Record<string, { name: string; type: string }> = {
+  "1510": { name: "Kundfordringar (Accounts Receivable)", type: "ASSET" },
+  "1513": { name: "Kundfordringar - delad faktura (Receivables, ROT/RUT part due from Skatteverket)", type: "ASSET" },
+  "1930": { name: "Bankkonto (Business Bank Account)", type: "ASSET" },
+  "2610": { name: "Utgående moms 25% (Output VAT 25%)", type: "LIABILITY" },
+  "2620": { name: "Utgående moms 12% (Output VAT 12%)", type: "LIABILITY" },
+  "2630": { name: "Utgående moms 6% (Output VAT 6%)", type: "LIABILITY" },
+  "3001": { name: "Försäljning 25% moms (Sales 25% VAT)", type: "INCOME" },
+  "3041": { name: "Försäljning 12% moms (Sales 12% VAT)", type: "INCOME" },
+  "3046": { name: "Försäljning 6% moms (Sales 6% VAT)", type: "INCOME" },
+  "3051": { name: "Försäljning utan moms (Sales 0% VAT)", type: "INCOME" },
+  "3960": { name: "Valutakursvinster på fordringar och skulder av rörelsekaraktär (Exchange gains)", type: "INCOME" },
+  "6351": { name: "Konstaterade förluster på kundfordringar (Confirmed bad debts)", type: "EXPENSE" },
+  "7960": { name: "Valutakursförluster på fordringar och skulder av rörelsekaraktär (Exchange losses)", type: "EXPENSE" }
+};
+
+const INVOICE_VAT_CODES: Record<string, string> = {
+  "2610": "OUT_25",
+  "2620": "OUT_12",
+  "2630": "OUT_06",
+  "3001": "OUT_25",
+  "3041": "OUT_12",
+  "3046": "OUT_06"
+};
+
+/** Sales and output VAT accounts for a VAT rate (BAS: 3001/2610, 3041/2620, 3046/2630, 3051 without VAT). */
+export const invoiceSalesAccounts = (rate: number): { sales: string; vat: string | null } => {
+  const percent = Math.round((rate > 1 ? rate : rate * 100) * 100) / 100;
+  if (percent === 0) return { sales: "3051", vat: null };
+  if (percent === 12) return { sales: "3041", vat: "2620" };
+  if (percent === 6) return { sales: "3046", vat: "2630" };
+  // 25 %, and any other rate: the VAT return lists an unusual rate for the user to look at.
+  return { sales: "3001", vat: "2610" };
+};
+
+/** The business's accounts for these codes, creating missing ones from the list above. */
+export const ensureInvoiceAccounts = async (db: InvoiceDb, businessId: string, codes: string[]) => {
+  const wanted = [...new Set(codes)];
+  const existing = await db.account.findMany({ where: { businessId, code: { in: wanted } }, select: { id: true, code: true } });
+  const byCode = new Map(existing.map((account) => [account.code, account.id]));
+  for (const code of wanted) {
+    if (byCode.has(code)) continue;
+    const seed = INVOICE_ACCOUNT_SEEDS[code];
+    if (!seed) throw new Error(`Missing account ${code}. Add it in the chart of accounts first.`);
+    const created = await db.account.create({
+      data: { businessId, code, name: seed.name, type: seed.type, vatCode: INVOICE_VAT_CODES[code] ?? null },
+      select: { id: true }
+    });
+    await writeLedgerAudit(db as Prisma.TransactionClient, {
+      businessId,
+      entityType: "Account",
+      entityId: created.id,
+      action: "CREATE",
+      after: { code, name: seed.name, type: seed.type, reason: "Needed by an invoice entry" }
+    });
+    byCode.set(code, created.id);
+  }
+  return byCode;
+};
+
+/**
+ * Writes one balanced invoice entry inside the caller's transaction. Lines on
+ * the same account and side are merged and zero lines dropped. The
+ * transaction fields (direction, net, VAT, rate) are what the VAT return reads.
+ */
+export const postInvoiceEntry = async (
+  db: InvoiceDb,
+  input: {
+    businessId: string;
+    txnDate: Date;
+    description: string;
+    direction: TransactionDirection;
+    grossAmount: number;
+    netAmount: number;
+    vatAmount: number;
+    vatRate: number;
+    reference?: string | null;
+    lines: AccrualLine[];
+    sourceCurrency?: string | null;
+    fxRateToSek?: number | null;
+    fxRateDate?: Date | null;
+    paidInvoiceId?: string;
+    source?: EntrySource;
+  }
+) => {
+  await assertDateNotLocked(db as Prisma.TransactionClient, input.businessId, input.txnDate);
+
+  const merged = new Map<string, AccrualLine>();
+  for (const line of input.lines) {
+    const debit = round2(line.debit);
+    const credit = round2(line.credit);
+    if (debit < 0 || credit < 0) throw new Error("A journal line cannot be negative.");
+    if (debit === 0 && credit === 0) continue;
+    const key = `${line.code}:${debit > 0 ? "D" : "C"}:${line.note ?? ""}`;
+    const current = merged.get(key);
+    merged.set(key, current ? { ...current, debit: round2(current.debit + debit), credit: round2(current.credit + credit) } : { ...line, debit, credit });
+  }
+  const lines = [...merged.values()];
+  if (lines.length === 0) throw new Error("An entry needs at least one line.");
+  const debit = round2(lines.reduce((sum, line) => sum + line.debit, 0));
+  const credit = round2(lines.reduce((sum, line) => sum + line.credit, 0));
+  if (debit !== credit) throw new Error(`Invoice entry is not balanced (debit ${debit}, credit ${credit}).`);
+
+  const accounts = await ensureInvoiceAccounts(db, input.businessId, lines.map((line) => line.code));
+
+  return db.transaction.create({
+    data: {
+      businessId: input.businessId,
+      paidInvoiceId: input.paidInvoiceId,
+      txnDate: input.txnDate,
+      description: input.description.slice(0, 200),
+      direction: input.direction,
+      grossAmount: round2(input.grossAmount),
+      netAmount: round2(input.netAmount),
+      vatAmount: round2(input.vatAmount),
+      vatRate: round4(input.vatRate),
+      currency: "SEK",
+      sourceCurrency: input.sourceCurrency ?? undefined,
+      fxRateToSek: input.fxRateToSek ?? undefined,
+      fxRateDate: input.fxRateDate ?? undefined,
+      source: input.source ?? EntrySources.INVOICE_PAYMENT,
+      reference: input.reference ?? undefined,
+      lines: {
+        create: lines.map((line) => ({
+          accountId: accounts.get(line.code) as string,
+          debit: line.debit,
+          credit: line.credit,
+          note: line.note
+        }))
+      }
+    },
+    include: { lines: { include: { account: true } } }
+  });
+};

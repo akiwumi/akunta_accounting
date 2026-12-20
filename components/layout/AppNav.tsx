@@ -3,11 +3,13 @@
 import Image from "next/image";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 
 import { BusinessSwitcher } from "@/components/layout/BusinessSwitcher";
 import { LanguageSwitcher } from "@/components/layout/LanguageSwitcher";
 import { useSessionInfo } from "@/components/layout/SessionContext";
+import { CloseIcon } from "@/components/mobile/icons";
+import { MobileTabBar } from "@/components/mobile/MobileTabBar";
 import { type Locale } from "@/lib/i18n/locale";
 
 const links = [
@@ -18,7 +20,7 @@ const links = [
   { href: "/invoices", icon: "IV", group: "main", labels: { en: "Invoices", sv: "Fakturor" } },
   { href: "/quotes", icon: "QT", group: "main", labels: { en: "Quotes", sv: "Offerter" } },
   { href: "/customers", icon: "CU", group: "main", labels: { en: "Customers", sv: "Kunder" } },
-  { href: "/imports", icon: "BC", group: "main", labels: { en: "Bank CSV", sv: "Bank-CSV" } },
+  { href: "/reconciliation", icon: "BK", group: "main", labels: { en: "Bank", sv: "Bank" } },
   { href: "/transactions", icon: "TX", group: "main", labels: { en: "Transactions", sv: "Transaktioner" } },
   { href: "/salaries", icon: "SL", group: "main", labels: { en: "Salaries", sv: "Löner" } },
   { href: "/ledger", icon: "LG", group: "main", labels: { en: "Ledger", sv: "Huvudbok" } },
@@ -36,6 +38,7 @@ const links = [
   // ── Reports, settings & support ───────────────────────────────────────
   { href: "/reports", icon: "RP", group: "other", labels: { en: "Reports", sv: "Rapporter" } },
   { href: "/sie", icon: "SI", group: "other", labels: { en: "Move books (SIE)", sv: "Flytta bokföring (SIE)" } },
+  { href: "/billing", icon: "BL", group: "other", labels: { en: "Billing", sv: "Abonnemang" } },
   { href: "/settings", icon: "ST", group: "other", labels: { en: "Settings", sv: "Inställningar" } },
   { href: "/support", icon: "SP", group: "other", labels: { en: "Support", sv: "Support" } }
 ] as const;
@@ -70,6 +73,24 @@ export const AppNav = ({ locale }: { locale: Locale }) => {
   const labels = copy[locale];
   const [mobileOpen, setMobileOpen] = useState(false);
   const { current } = useSessionInfo();
+  const menuTitleId = useId();
+  const sheetRef = useRef<HTMLElement>(null);
+
+  // While the full menu is open on a phone: lock page scroll, focus the
+  // sheet, and close it with Escape.
+  useEffect(() => {
+    if (!mobileOpen) return;
+    document.documentElement.classList.add("mobileSheetLock");
+    sheetRef.current?.focus();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setMobileOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.documentElement.classList.remove("mobileSheetLock");
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [mobileOpen]);
 
   const isActiveLink = (href: string) => {
     if (href === "/" || href === "/dashboard") return pathname === href;
@@ -137,27 +158,18 @@ export const AppNav = ({ locale }: { locale: Locale }) => {
         {navLinks}
       </aside>
 
-      {/* Mobile top bar */}
+      {/* Mobile top bar: brand and business. Navigation lives in the tab bar below. */}
       <header className="mobileTopBar">
-        <div className="mobileTopBarBrand">
+        <Link href="/dashboard" className="mobileTopBarBrand">
           <Image src="/akunta_logo.png" alt="Akunta" width={28} height={28} className="mobileTopBarLogo" />
           <span className="mobileTopBarWordmark">Akunta</span>
-          {current ? <span className="note">{current.name}</span> : null}
-        </div>
-        <button
-          type="button"
-          className="mobileMenuToggle"
-          aria-label={mobileOpen ? labels.close : labels.menu}
-          aria-expanded={mobileOpen}
-          onClick={() => setMobileOpen((v) => !v)}
-        >
-          <span className={`hamburger${mobileOpen ? " hamburgerOpen" : ""}`} aria-hidden>
-            <span /><span /><span />
-          </span>
-        </button>
+        </Link>
+        {current ? <span className="mobileTopBarBusiness note">{current.name}</span> : null}
       </header>
 
-      {/* Mobile slide-in drawer */}
+      <MobileTabBar locale={locale} menuOpen={mobileOpen} onMenu={() => setMobileOpen((v) => !v)} />
+
+      {/* Full menu on phones, as a bottom sheet opened from the Menu tab */}
       {mobileOpen && (
         <div
           className="mobileNavOverlay"
@@ -165,11 +177,27 @@ export const AppNav = ({ locale }: { locale: Locale }) => {
           aria-hidden
         />
       )}
-      <aside className={`mobileNavDrawer${mobileOpen ? " mobileNavDrawerOpen" : ""}`} aria-label="Navigation">
-        <Link href="/" className="sideNavBrand mobileDrawerBrand" onClick={() => setMobileOpen(false)}>
-          <Image src="/akunta_logo.png" alt="Akunta" width={36} height={36} className="brandLogoFull" />
-          <p className="brandSubline">Bookkeeping Accounting</p>
-        </Link>
+      <aside
+        ref={sheetRef}
+        className={`mobileNavDrawer${mobileOpen ? " mobileNavDrawerOpen" : ""}`}
+        aria-labelledby={menuTitleId}
+        role={mobileOpen ? "dialog" : undefined}
+        aria-modal={mobileOpen ? true : undefined}
+        aria-hidden={mobileOpen ? undefined : true}
+        inert={!mobileOpen}
+        tabIndex={-1}
+      >
+        <div className="mobileDrawerHeader">
+          <p id={menuTitleId} className="mobileSheetTitle">{labels.menu}</p>
+          <button
+            type="button"
+            className="mobileIconButton"
+            aria-label={labels.close}
+            onClick={() => setMobileOpen(false)}
+          >
+            <CloseIcon />
+          </button>
+        </div>
         {navLinks}
       </aside>
     </>

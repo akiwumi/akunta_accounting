@@ -5,7 +5,7 @@ import { notFound } from "next/navigation";
 
 import { CustomerForm } from "@/components/customers/CustomerForm";
 import { asNumber } from "@/lib/accounting/math";
-import { ensureBusiness } from "@/lib/data/business";
+import { ensureBusiness, getBusinessAccess } from "@/lib/data/business";
 import { formatMoney } from "@/lib/data/format";
 import { prisma } from "@/lib/db";
 import { getRequestLocale } from "@/lib/i18n/locale";
@@ -22,6 +22,7 @@ export default async function CustomerPage(props: CustomerPageProps) {
   const sv = locale === "sv";
   const numberLocale = sv ? "sv-SE" : "en-GB";
   const business = await ensureBusiness();
+  const { canWrite } = await getBusinessAccess();
   const today = stockholmToday();
 
   const customer = await prisma.customer.findFirst({
@@ -137,14 +138,16 @@ export default async function CustomerPage(props: CustomerPageProps) {
         </article>
       </div>
 
-      <div className="row">
-        <Link className="button" href={`/invoices?customer=${customer.id}#new-invoice`}>
-          {copy.newInvoice}
-        </Link>
-        <Link className="button secondary" href={`/quotes/new?customer=${customer.id}`}>
-          {copy.newQuote}
-        </Link>
-      </div>
+      {canWrite ? (
+        <div className="row">
+          <Link className="button" href={`/invoices?customer=${customer.id}#new-invoice`}>
+            {copy.newInvoice}
+          </Link>
+          <Link className="button secondary" href={`/quotes/new?customer=${customer.id}`}>
+            {copy.newQuote}
+          </Link>
+        </div>
+      ) : null}
 
       <article className="card">
         <h2>{copy.invoices}</h2>
@@ -233,9 +236,11 @@ export default async function CustomerPage(props: CustomerPageProps) {
 
       <article className="card">
         <h2>{copy.details}</h2>
-        <p className="note" style={{ marginBottom: 12 }}>
-          {copy.detailsNote}
-        </p>
+        {canWrite ? (
+          <p className="note" style={{ marginBottom: 12 }}>
+            {copy.detailsNote}
+          </p>
+        ) : null}
         <CustomerForm
           locale={locale}
           customerId={customer.id}

@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 export type CustomerFormValues = {
@@ -42,6 +44,7 @@ const blank: CustomerFormValues = {
 
 export const CustomerForm = ({ locale, customerId, initial, deleteBlockedReason }: CustomerFormProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const sv = locale === "sv";
   const editing = Boolean(customerId);
   const [values, setValues] = useState<CustomerFormValues>({ ...blank, ...initial });
@@ -153,6 +156,35 @@ export const CustomerForm = ({ locale, customerId, initial, deleteBlockedReason 
       setBusy(false);
     }
   };
+
+  if (!canWrite) {
+    if (!editing) return <ReadOnlyNote locale={locale} />;
+    // The saved details, as text, for someone who can read but not change them.
+    const address = [values.addressLine1, values.addressLine2, [values.postalCode, values.city].filter(Boolean).join(" "), values.country]
+      .filter(Boolean)
+      .join(", ");
+    const facts: [string, string][] = [
+      [copy.name, values.name],
+      [copy.email, values.email],
+      [copy.address1, address],
+      [copy.phone, values.phone],
+      [copy.website, values.website],
+      [copy.notes, values.notes]
+    ];
+    return (
+      <div className="stack">
+        <dl style={{ display: "grid", gridTemplateColumns: "minmax(10rem, max-content) 1fr", gap: "10px 24px", margin: 0 }}>
+          {facts.map(([label, value]) => (
+            <div key={label} style={{ display: "contents" }}>
+              <dt style={{ color: "var(--muted)" }}>{label}</dt>
+              <dd style={{ margin: 0, whiteSpace: "pre-line" }}>{value || "-"}</dd>
+            </div>
+          ))}
+        </dl>
+        <ReadOnlyNote locale={locale} />
+      </div>
+    );
+  }
 
   return (
     <form className="stack" onSubmit={submit}>

@@ -5,6 +5,7 @@ import { notFound } from "next/navigation";
 
 import { TransactionEditForm } from "@/components/review/TransactionEditForm";
 import { asNumber } from "@/lib/accounting/math";
+import { getBusinessAccess } from "@/lib/data/business";
 import { formatMoney } from "@/lib/data/format";
 import { prisma } from "@/lib/db";
 import { getRequestLocale } from "@/lib/i18n/locale";
@@ -18,6 +19,7 @@ type TransactionReviewPageProps = {
 export default async function TransactionReviewPage(props: TransactionReviewPageProps) {
   const params = await props.params;
   const locale = await getRequestLocale();
+  const { canWrite, businessId } = await getBusinessAccess();
   const copy =
     locale === "sv"
       ? {
@@ -84,8 +86,9 @@ export default async function TransactionReviewPage(props: TransactionReviewPage
         };
   const numberLocale = locale === "sv" ? "sv-SE" : "en-GB";
 
-  const txn = await prisma.transaction.findUnique({
-    where: { id: params.id },
+  // Scoped to the signed-in business: an id from another business is not found.
+  const txn = await prisma.transaction.findFirst({
+    where: { id: params.id, businessId },
     include: {
       receipt: {
         select: {
@@ -179,18 +182,20 @@ export default async function TransactionReviewPage(props: TransactionReviewPage
         </p>
       </article>
 
-      <article className="card">
-        <h2>{copy.edit}</h2>
-        <TransactionEditForm
-          transactionId={txn.id}
-          locale={locale}
-          initial={{
-            description: txn.description,
-            txnDate: txn.txnDate.toISOString().slice(0, 10),
-            reference: txn.reference ?? ""
-          }}
-        />
-      </article>
+      {canWrite ? (
+        <article className="card">
+          <h2>{copy.edit}</h2>
+          <TransactionEditForm
+            transactionId={txn.id}
+            locale={locale}
+            initial={{
+              description: txn.description,
+              txnDate: txn.txnDate.toISOString().slice(0, 10),
+              reference: txn.reference ?? ""
+            }}
+          />
+        </article>
+      ) : null}
 
       <article className="card">
         <h2>{copy.journal}</h2>

@@ -15,6 +15,8 @@ import {
   makeLineItem,
   totalsOfDrafts
 } from "@/lib/invoices/drafts";
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { formatMoney } from "@/lib/data/format";
 import { type Locale } from "@/lib/i18n/locale";
 
@@ -60,6 +62,7 @@ export const QuoteForm = ({
   prefillCustomer
 }: QuoteFormProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const sv = locale === "sv";
   const numberLocale = sv ? "sv-SE" : "en-GB";
   const editing = Boolean(quoteId);
@@ -158,6 +161,8 @@ export const QuoteForm = ({
       setBusy(false);
     }
   };
+
+  if (!canWrite) return <ReadOnlyNote locale={locale} />;
 
   return (
     <form className="invoiceBuilder" onSubmit={submit}>

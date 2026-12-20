@@ -51,6 +51,7 @@ export default async function InvoicePage(props: InvoicePageProps) {
     paidAmount: invoice.paidAmount,
     creditedAmount: invoice.creditedAmount,
     skatteverketAmount: invoice.rotRut?.skatteverketAmount ?? 0,
+    writtenOffAmount: invoice.writtenOffAmount,
     dueDate: invoice.dueDate,
     sentAt: invoice.sentAt,
     today
@@ -126,7 +127,19 @@ export default async function InvoicePage(props: InvoicePageProps) {
         otherLine: "Övrig kostnad",
         counts: "Räknas som",
         payout: "Utbetalning från Skatteverket",
-        payoutNothing: "Skatteverket betalade inget"
+        payoutNothing: "Skatteverket betalade inget",
+        buyers: "Köpare",
+        buyerRow: (name: string, number: string, share: number, amount: string) => `${name}, ${number}, ${share} %, avdrag ${amount}`,
+        showBuyers: "Visa hela personnumren",
+        issueEntry: "Bokförd på fakturadatumet (fakturametoden)",
+        creditEntry: "Kreditfakturan bokförd",
+        badDebtEntry: "Kundförlust bokförd",
+        accrualNote:
+          "Fakturan bokfördes på fakturadatumet (fakturametoden). Betalningar, krediteringar och kundförluster bokförs mot kundfordran.",
+        cashNote: "Fakturan bokförs när den betalas (kontantmetoden).",
+        cashNoteAfterSwitch:
+          "Fakturan skapades innan företaget gick över till fakturametoden, så den bokförs fortfarande när den betalas. Inget av det som redan är bokfört ändras.",
+        fx: (rate: string) => `Bokförd i kronor till kursen ${rate} på fakturadatumet.`
       }
     : {
         back: "All invoices",
@@ -191,7 +204,19 @@ export default async function InvoicePage(props: InvoicePageProps) {
         otherLine: "Other cost",
         counts: "Counts as",
         payout: "Payout from Skatteverket",
-        payoutNothing: "Skatteverket paid nothing"
+        payoutNothing: "Skatteverket paid nothing",
+        buyers: "Buyers",
+        buyerRow: (name: string, number: string, share: number, amount: string) => `${name}, ${number}, ${share} %, reduction ${amount}`,
+        showBuyers: "Show the whole personnummer",
+        issueEntry: "Booked on the invoice date (invoice method)",
+        creditEntry: "Credit note booked",
+        badDebtEntry: "Bad debt booked",
+        accrualNote:
+          "This invoice was booked on its invoice date (invoice method, fakturametoden). Payments, credits and bad debts are booked against the receivable.",
+        cashNote: "This invoice is booked when it is paid (cash method, kontantmetoden).",
+        cashNoteAfterSwitch:
+          "This invoice was created before the business moved to the invoice method, so it is still booked when it is paid. Nothing already booked changes.",
+        fx: (rate: string) => `Booked in kronor at the rate ${rate} on the invoice date.`
       };
 
   const history = [
@@ -221,6 +246,18 @@ export default async function InvoicePage(props: InvoicePageProps) {
       cancelled: false,
       transactionId: note.transactionId,
       verificationNumber: note.verificationNumber,
+      paymentId: null as string | null
+    })),
+    // Fakturametoden: the entries that booked the invoice itself, its credit notes and any bad debt.
+    ...invoice.ledgerEntries.map((entry) => ({
+      key: `l-${entry.transactionId}`,
+      date: entry.date ?? invoice.issueDate,
+      label: entry.kind === "ISSUE" ? copy.issueEntry : entry.kind === "CREDIT" ? copy.creditEntry : copy.badDebtEntry,
+      detail: "",
+      amount: entry.kind === "BAD_DEBT" ? invoice.writtenOffAmount : 0,
+      cancelled: entry.cancelled,
+      transactionId: entry.transactionId,
+      verificationNumber: entry.verificationNumber,
       paymentId: null as string | null
     })),
     ...(rotRut?.paidOutAt
@@ -292,6 +329,10 @@ export default async function InvoicePage(props: InvoicePageProps) {
       </div>
 
       <article className="card">
+        <p className="note" style={{ marginBottom: 12 }}>
+          {invoice.accrual ? copy.accrualNote : invoice.businessAccrual ? copy.cashNoteAfterSwitch : copy.cashNote}
+          {invoice.accrual && invoice.fxRateToSek ? ` ${copy.fx(String(invoice.fxRateToSek))}` : ""}
+        </p>
         {invoice.pendingRefund > 0 && (
           <p className="note" style={{ marginBottom: 12 }}>
             {copy.refundDue(money(invoice.pendingRefund))}
@@ -317,6 +358,8 @@ export default async function InvoicePage(props: InvoicePageProps) {
             reminderCount: invoice.reminderCount,
             pendingRefund: invoice.pendingRefund,
             accrual: invoice.accrual,
+            writtenOffAmount: invoice.writtenOffAmount,
+            overpaidAmount: invoice.overpaidAmount,
             rotRut: rotRut
               ? {
                   type: rotRut.type,
@@ -355,9 +398,16 @@ export default async function InvoicePage(props: InvoicePageProps) {
                   suggestedDueDate: isoDate(addDays(today, 30)),
                   // The values hold the personnummer, so they are only sent to the page when the request can be made.
                   requestValues:
-                    rotRut.requestCase && (rotRut.stage === "ready" || rotRut.stage === "requested")
-                      ? rotRutCaseSummary(rotRut.requestCase, rotRut.type, locale)
-                      : []
+                    rotRut.requestCases.length > 0 && (rotRut.stage === "ready" || rotRut.stage === "requested")
+                      ? rotRut.requestCases.flatMap((item, index) => [
+                          ...(rotRut.requestCases.length > 1
+                            ? [{ label: rotRut.details.buyers[index]?.name ?? `${copy.buyer} ${index + 1}`, value: "" }]
+                            : []),
+                          ...rotRutCaseSummary(item, rotRut.type, locale)
+                        ])
+                      : [],
+                  accrual: invoice.accrual,
+                  buyerCount: rotRut.details.buyers.length
                 }}
               />
             </div>
@@ -385,13 +435,34 @@ export default async function InvoicePage(props: InvoicePageProps) {
                   {copy.customerPays}: <strong>{money(rotRut.customerTotal)}</strong>
                 </p>
               </div>
-              <p className="note">
-                {copy.buyer}: {invoice.customerName}, {maskPersonnummer(rotRut.details.personnummer)}
-              </p>
-              <details>
-                <summary className="note">{copy.showBuyer}</summary>
-                <p className="note">{formatPersonnummer(rotRut.details.personnummer)}</p>
-              </details>
+              {rotRut.details.buyers.length > 1 ? (
+                <>
+                  <p className="note">{copy.buyers}:</p>
+                  {rotRut.details.buyers.map((buyer) => (
+                    <p key={buyer.personnummer} className="note">
+                      {copy.buyerRow(buyer.name ?? "-", maskPersonnummer(buyer.personnummer), buyer.share, money(buyer.deduction))}
+                    </p>
+                  ))}
+                  <details>
+                    <summary className="note">{copy.showBuyers}</summary>
+                    {rotRut.details.buyers.map((buyer) => (
+                      <p key={buyer.personnummer} className="note">
+                        {buyer.name ?? "-"}: {formatPersonnummer(buyer.personnummer)}
+                      </p>
+                    ))}
+                  </details>
+                </>
+              ) : (
+                <>
+                  <p className="note">
+                    {copy.buyer}: {rotRut.details.buyers[0]?.name ?? invoice.customerName}, {maskPersonnummer(rotRut.details.personnummer)}
+                  </p>
+                  <details>
+                    <summary className="note">{copy.showBuyer}</summary>
+                    <p className="note">{formatPersonnummer(rotRut.details.personnummer)}</p>
+                  </details>
+                </>
+              )}
               {rotRut.type === "ROT" && (
                 <p className="note">
                   {copy.home}: {rotRutPropertyText(rotRut.details, locale)}

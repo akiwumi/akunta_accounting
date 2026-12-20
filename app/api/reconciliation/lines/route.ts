@@ -1,75 +1,77 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 
+import { reconciliationErrorResponse } from "@/app/api/reconciliation/errors";
+import { writeLedgerAudit } from "@/lib/accounting/ledger";
 import { requireAuthContext } from "@/lib/auth/context";
 import { prisma } from "@/lib/db";
-import { asNumber } from "@/lib/accounting/math";
-import { getReconciliationStats } from "@/lib/reconciliation/finalize";
+import { dedupeKeys } from "@/lib/reconciliation/dedupe";
+import { ReconciliationError } from "@/lib/reconciliation/errors";
+import { loadWorkspace } from "@/lib/reconciliation/workspace";
 
-const lineSchema = z.object({
-  txnDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-  bookingDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
-  description: z.string().min(1).max(500),
-  amount: z.number(),
-  currency: z.string().length(3).default("SEK"),
-  externalId: z.string().max(120).optional()
-});
-
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
-// GET — list bank statement lines with optional status filter
-export async function GET(request: Request) {
+const lineSchema = z.object({
+  date: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
+  description: z.string().trim().min(1).max(500),
+  amount: z.number().finite().refine((value) => value !== 0, "The amount cannot be zero."),
+  reference: z.string().trim().max(120).optional(),
+  counterparty: z.string().trim().max(200).optional()
+});
+
+/** GET /api/reconciliation/lines: the whole reconciliation workspace (lines, suggestions, progress, balance check). */
+export async function GET() {
   try {
     const { businessId } = await requireAuthContext();
-    const { searchParams } = new URL(request.url);
-    const status = searchParams.get("status"); // UNMATCHED | MATCHED | IGNORED
-
-    const lines = await prisma.bankStatementLine.findMany({
-      where: {
-        businessId,
-        ...(status ? { status } : {})
-      },
-      orderBy: { txnDate: "desc" },
-      take: 500
-    });
-
-    const stats = await getReconciliationStats(businessId);
-
-    return NextResponse.json({
-      lines: lines.map((l) => ({ ...l, amount: asNumber(l.amount) })),
-      stats
-    });
+    return NextResponse.json(await loadWorkspace(businessId));
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Error" }, { status: 500 });
+    return reconciliationErrorResponse(error);
   }
 }
 
-// POST — manually add a bank statement line
+/** POST /api/reconciliation/lines: add one statement line by hand (for a bank that has no export). */
 export async function POST(request: Request) {
   try {
-    const { businessId } = await requireAuthContext();
+    const { businessId, userId } = await requireAuthContext();
+    const parsed = lineSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) throw new ReconciliationError("INPUT", parsed.error.issues[0]?.message ?? "Invalid request.");
+    const { date, description, amount, reference, counterparty } = parsed.data;
+    const day = new Date(`${date}T00:00:00.000Z`);
 
-    const body = await request.json();
-    const parsed = lineSchema.safeParse(body);
-    if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message }, { status: 422 });
+    // Same fingerprint as an import, so the line is not added twice by a later import.
+    const sameDay = await prisma.bankStatementLine.count({
+      where: { businessId, bookingDate: day, amount, description }
+    });
+    const key = dedupeKeys(Array.from({ length: sameDay + 1 }, () => ({ date: day, amount, description }))).pop()!;
 
-    const { txnDate, bookingDate, description, amount, currency, externalId } = parsed.data;
+    const exists = await prisma.bankStatementLine.findFirst({ where: { businessId, dedupeKey: key }, select: { id: true } });
+    if (exists) throw new ReconciliationError("INPUT", "A line with that date, text and amount is already there.", 409);
 
     const line = await prisma.bankStatementLine.create({
       data: {
         businessId,
-        txnDate: new Date(`${txnDate}T00:00:00.000Z`),
-        bookingDate: bookingDate ? new Date(`${bookingDate}T00:00:00.000Z`) : undefined,
+        txnDate: day,
+        bookingDate: day,
         description,
         amount,
-        currency,
-        externalId,
+        reference: reference || null,
+        counterparty: counterparty || null,
+        currency: "SEK",
+        dedupeKey: key,
         status: "UNMATCHED"
       }
     });
-
-    return NextResponse.json({ ...line, amount: asNumber(line.amount) }, { status: 201 });
+    await writeLedgerAudit(prisma, {
+      businessId,
+      userId,
+      entityType: "BankStatementLine",
+      entityId: line.id,
+      action: "CREATE",
+      after: { date, description, amount }
+    });
+    return NextResponse.json({ id: line.id }, { status: 201 });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Error" }, { status: 500 });
+    return reconciliationErrorResponse(error);
   }
 }

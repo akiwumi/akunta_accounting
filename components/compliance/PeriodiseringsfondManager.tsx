@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type Entry = {
@@ -33,6 +35,7 @@ const EMPTY_FORM = {
 };
 
 export const PeriodiseringsfondManager = ({ locale, initial, pfBalance, efBalance, currentYear }: Props) => {
+  const { canWrite } = useSessionInfo();
   const sv = locale === "sv";
 
   const copy = {
@@ -159,7 +162,7 @@ export const PeriodiseringsfondManager = ({ locale, initial, pfBalance, efBalanc
               <th style={{ padding: "0.5rem" }}>{copy.direction}</th>
               <th style={{ padding: "0.5rem", textAlign: "right" }}>{copy.amount}</th>
               <th style={{ padding: "0.5rem" }}>{copy.notes}</th>
-              <th style={{ padding: "0.5rem" }}></th>
+              {canWrite && <th style={{ padding: "0.5rem" }}></th>}
             </tr>
           </thead>
           <tbody>
@@ -171,14 +174,15 @@ export const PeriodiseringsfondManager = ({ locale, initial, pfBalance, efBalanc
                     padding: "2px 6px",
                     borderRadius: 4,
                     fontSize: "0.8em",
-                    background: entry.direction === "allocation" ? "#d4edda" : "#f8d7da",
-                    color: entry.direction === "allocation" ? "#155724" : "#721c24"
+                    background: entry.direction === "allocation" ? "var(--income-soft)" : "var(--expense-soft)",
+                    color: entry.direction === "allocation" ? "var(--income)" : "var(--expense)"
                   }}>
                     {entry.direction === "allocation" ? copy.allocation.split(" (")[0] : copy.withdrawal.split(" (")[0]}
                   </span>
                 </td>
                 <td style={{ padding: "0.5rem", textAlign: "right" }}>{formatSEK(entry.amount)}</td>
-                <td style={{ padding: "0.5rem", fontSize: "0.8em", color: "#666" }}>{entry.notes ?? "–"}</td>
+                <td style={{ padding: "0.5rem", fontSize: "0.8em", color: "var(--ink-muted)" }}>{entry.notes ?? "–"}</td>
+                {canWrite && (
                 <td style={{ padding: "0.5rem" }}>
                   <button
                     type="button"
@@ -190,6 +194,7 @@ export const PeriodiseringsfondManager = ({ locale, initial, pfBalance, efBalanc
                     {copy.delete}
                   </button>
                 </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -204,11 +209,11 @@ export const PeriodiseringsfondManager = ({ locale, initial, pfBalance, efBalanc
       <div className="grid">
         <article className="card">
           <p className="label">{copy.pfBalance}</p>
-          <p className="kpi" style={{ color: currentPfBalance >= 0 ? undefined : "#c00" }}>{formatSEK(currentPfBalance)}</p>
+          <p className="kpi" style={{ color: currentPfBalance >= 0 ? undefined : "var(--expense)" }}>{formatSEK(currentPfBalance)}</p>
         </article>
         <article className="card">
           <p className="label">{copy.efBalance}</p>
-          <p className="kpi" style={{ color: currentEfBalance >= 0 ? undefined : "#c00" }}>{formatSEK(currentEfBalance)}</p>
+          <p className="kpi" style={{ color: currentEfBalance >= 0 ? undefined : "var(--expense)" }}>{formatSEK(currentEfBalance)}</p>
         </article>
       </div>
 
@@ -217,15 +222,15 @@ export const PeriodiseringsfondManager = ({ locale, initial, pfBalance, efBalanc
       <p className="note">{copy.efRule}</p>
 
       {/* Add button */}
-      {!showForm && (
+      {canWrite && !showForm && (
         <div className="row">
           <button type="button" onClick={startAdd}>{copy.addEntry}</button>
         </div>
       )}
 
       {/* Form */}
-      {showForm && (
-        <form className="stack" onSubmit={submit} style={{ background: "var(--surface-raised, #f9f9f9)", padding: "1rem", borderRadius: 6 }}>
+      {canWrite && showForm && (
+        <form className="stack" onSubmit={submit} style={{ background: "rgba(255, 255, 255, 0.5)", padding: "1rem", borderRadius: 6 }}>
           <div className="row">
             <label className="stack">
               {copy.entryType}

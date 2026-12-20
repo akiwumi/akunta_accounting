@@ -6,6 +6,7 @@ import { notFound } from "next/navigation";
 import { ReceiptEditForm } from "@/components/review/ReceiptEditForm";
 import { ReceiptReviewActions } from "@/components/review/ReceiptReviewActions";
 import { asNumber } from "@/lib/accounting/math";
+import { getBusinessAccess } from "@/lib/data/business";
 import { formatMoney } from "@/lib/data/format";
 import { prisma } from "@/lib/db";
 import { getRequestLocale } from "@/lib/i18n/locale";
@@ -53,8 +54,10 @@ export default async function ReceiptReviewPage(props: ReceiptReviewPageProps) {
         };
   const numberLocale = locale === "sv" ? "sv-SE" : "en-GB";
 
-  const receipt = await prisma.receipt.findUnique({
-    where: { id: params.id },
+  // Scoped to the signed-in business: an id from another business is not found.
+  const { businessId } = await getBusinessAccess();
+  const receipt = await prisma.receipt.findFirst({
+    where: { id: params.id, businessId, deletedAt: null },
     include: {
       transactions: {
         include: {

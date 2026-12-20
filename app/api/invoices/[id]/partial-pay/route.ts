@@ -1,9 +1,14 @@
 /**
  * POST /api/invoices/[id]/partial-pay
  *
- * Registers a payment of any size up to what remains on the invoice. Each
- * payment is booked in the ledger on its payment date (kontantmetoden), with
- * VAT split at the invoice's rate.
+ * Registers a payment of any size up to what remains on the invoice, booked
+ * on its payment date. An invoice booked when paid gets a sale with VAT split
+ * at the invoice's rate; one booked when issued (fakturametoden) only moves
+ * the receivable to the bank. See lib/invoices/payments.ts.
+ *
+ * acceptOverpayment (fakturametoden only): a larger amount is booked and the
+ * extra kept as the customer's credit. amountSek: for an invoice in another
+ * currency, what reached the bank in kronor.
  */
 
 import { NextResponse } from "next/server";
@@ -13,14 +18,25 @@ import { round2 } from "@/lib/accounting/math";
 import { prisma } from "@/lib/db";
 import { invoiceAmounts, invoiceBalanceInclude } from "@/lib/invoices/balance";
 import { parseIsoDate, stockholmToday } from "@/lib/invoices/dates";
+import { isAccrualInvoice } from "@/lib/invoices/accrual";
 import { registerInvoicePayment } from "@/lib/invoices/payments";
-import { authOrNull, jsonError, postingErrorResponse, requestText, unauthorized, zodMessage } from "@/lib/invoices/http";
+import {
+  accrualErrorResponse,
+  authOrNull,
+  jsonError,
+  postingErrorResponse,
+  requestText,
+  unauthorized,
+  zodMessage
+} from "@/lib/invoices/http";
 
 const partialPaySchema = z.object({
   paymentDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   amount: z.number().positive(),
   reference: z.string().max(120).optional(),
-  notes: z.string().max(500).optional()
+  notes: z.string().max(500).optional(),
+  amountSek: z.number().positive().optional(),
+  acceptOverpayment: z.boolean().optional()
 });
 
 export const dynamic = "force-dynamic";
@@ -54,8 +70,9 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
 
   const amounts = invoiceAmounts(invoice);
   const remaining = amounts.remainingAmount;
-  if (remaining <= 0) return jsonError(t("Fakturan är redan betald.", "This invoice is already paid."), 409);
-  if (amount > round2(remaining + 0.01)) {
+  const overpayment = Boolean(parsed.data.acceptOverpayment) && isAccrualInvoice(invoice);
+  if (remaining <= 0 && !overpayment) return jsonError(t("Fakturan är redan betald.", "This invoice is already paid."), 409);
+  if (amount > round2(remaining + 0.01) && !overpayment) {
     return jsonError(
       t(
         `Beloppet ${amount} är större än det som återstår att betala (${remaining}).`,
@@ -72,14 +89,22 @@ export async function POST(request: Request, props: { params: Promise<{ id: stri
       amount,
       paymentDate: txnDate,
       reference,
-      notes
+      notes,
+      amountSek: parsed.data.amountSek,
+      acceptOverpayment: overpayment
     });
     return NextResponse.json(
-      { payment: result.payment, transaction: result.transaction, fullyPaid: result.fullyPaid, remaining: result.remaining },
+      {
+        payment: result.payment,
+        transaction: result.transaction,
+        fullyPaid: result.fullyPaid,
+        remaining: result.remaining,
+        overpaid: result.overpaid
+      },
       { status: 201 }
     );
   } catch (error) {
-    const mapped = postingErrorResponse(error, t);
+    const mapped = accrualErrorResponse(error, t) ?? postingErrorResponse(error, t);
     if (mapped) return mapped;
     return jsonError(error instanceof Error ? error.message : "Error", 500);
   }

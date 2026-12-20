@@ -4,6 +4,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { Dialog } from "@/components/invoices/Dialog";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { formatMoney } from "@/lib/data/format";
 import { type RotRutStage } from "@/lib/invoices/rotrut";
 import { type Locale } from "@/lib/i18n/locale";
@@ -30,8 +31,12 @@ export type RotRutPanelData = {
   payoutVerificationNumber: number | null;
   /** Suggested date for the customer to pay a difference by. */
   suggestedDueDate: string;
-  /** The values of the request, for checking or typing by hand. Empty until the customer has paid. */
+  /** The values of the request, for checking or typing by hand. Empty until the customer has paid. One heading row per buyer when there are several. */
   requestValues: { label: string; value: string }[];
+  /** True when the invoice was booked when issued (fakturametoden): the payout clears Skatteverket's receivable. */
+  accrual?: boolean;
+  /** How many buyers share the reduction. Each is a case of their own in the request. */
+  buyerCount?: number;
 };
 
 const SKATTEVERKET_URL = "https://www.skatteverket.se/foretag/skatterochavdrag/rotochrut.4.2ef18e6a125660db8b080002674.html";
@@ -69,6 +74,8 @@ export const RotRutPanel = ({ locale, invoice }: { locale: Locale; invoice: RotR
   const [date, setDate] = useState(todayIso());
   const [amount, setAmount] = useState(String(invoice.deduction));
   const [newDueDate, setNewDueDate] = useState(invoice.suggestedDueDate);
+  const { canWrite } = useSessionInfo();
+  const several = (invoice.buyerCount ?? 1) > 1;
 
   const copy = sv
     ? {
@@ -81,6 +88,14 @@ export const RotRutPanel = ({ locale, invoice }: { locale: Locale; invoice: RotR
         deadlinePassed: (day: string) =>
           `Sista dagen var ${day}. Skatteverket betalar inte ut för en begäran som kommer in för sent. Kontakta Skatteverket om du är osäker.`,
         step1: "Ladda ner filen med begäran.",
+        step1Several: (n: number) =>
+          `Ladda ner filen med begäran. Den har ett ärende per köpare, ${n} stycken, med var och ens belopp.`,
+        payoutBooksAccrual: (value: string) =>
+          `${value} bokförs mot Skatteverkets fordran (konto 1513) på det datumet. Försäljningen och momsen bokfördes redan på fakturadatumet.`,
+        payoutNothingAccrual:
+          "Inga pengar kom in. Hela Skatteverkets del flyttas till kunden (från konto 1513 till 1510), och kunden är skyldig den.",
+        lowerAccrual:
+          "Betalar kunden inte heller mellanskillnaden kan du skriva av den som kundförlust under fakturans åtgärder, och då minskas momsen på den.",
         step2: 'Logga in i Skatteverkets e-tjänst "Rot och rut - företag" med BankID och välj att lämna begäran med en fil.',
         step3: "Välj filen, kontrollera uppgifterna och skriv under.",
         step4: 'Kom tillbaka hit och klicka på "Jag har skickat begäran".',
@@ -134,7 +149,16 @@ export const RotRutPanel = ({ locale, invoice }: { locale: Locale; invoice: RotR
         deadlinePassed: (day: string) =>
           `The deadline was ${day}. Skatteverket does not pay out for a request that arrives late. Contact Skatteverket if you are unsure.`,
         step1: "Download the request file.",
-        step2: 'Log in to Skatteverket\'s e-service "Rot och rut - företag" with BankID and choose to submit the request with a file.',
+        step1Several: (n: number) =>
+          `Download the request file. It has one case per buyer, ${n} in all, each with their own amounts.`,
+        payoutBooksAccrual: (value: string) =>
+          `${value} is booked against Skatteverket's receivable (account 1513) on that date. The sales and VAT were already booked on the invoice date.`,
+        payoutNothingAccrual:
+          "No money arrived. Skatteverket's whole part moves to the customer (from account 1513 to 1510), and the customer owes it.",
+        lowerAccrual:
+          "If the customer does not pay the difference either, you can write it off as a bad debt under the invoice's actions, and the VAT on it is reduced.",
+        step2:
+          'Log in to Skatteverket\'s e-service "Rot och rut - företag" with BankID and choose to submit the request with a file.',
         step3: "Pick the file, check the details and sign.",
         step4: 'Come back here and click "I have sent the request".',
         download: "Download the file",
@@ -216,9 +240,9 @@ export const RotRutPanel = ({ locale, invoice }: { locale: Locale; invoice: RotR
       <div className="tableWrap" style={{ marginTop: 8 }}>
         <table>
           <tbody>
-            {invoice.requestValues.map((row) => (
-              <tr key={row.label}>
-                <td>{row.label}</td>
+            {invoice.requestValues.map((row, index) => (
+              <tr key={`${index}-${row.label}`}>
+                <td>{row.value ? row.label : <strong>{row.label}</strong>}</td>
                 <td>
                   <strong>{row.value}</strong>
                 </td>
@@ -246,7 +270,7 @@ export const RotRutPanel = ({ locale, invoice }: { locale: Locale; invoice: RotR
           </p>
           {deadlineLine}
           <ol className="stack" style={{ margin: 0, paddingLeft: 20, gap: 4 }}>
-            <li>{copy.step1}</li>
+            <li>{several ? copy.step1Several(invoice.buyerCount ?? 1) : copy.step1}</li>
             <li>{copy.step2}</li>
             <li>{copy.step3}</li>
             <li>{copy.step4}</li>
@@ -255,14 +279,16 @@ export const RotRutPanel = ({ locale, invoice }: { locale: Locale; invoice: RotR
             <a className="button" href={fileUrl}>
               {copy.download}
             </a>
-            <button
-              type="button"
-              className="secondary"
-              disabled={busy}
-              onClick={() => void run(() => send(`/api/invoices/${invoice.id}/rot-rut/requested`, { sent: true }), copy.marked)}
-            >
-              {busy ? copy.working : copy.markSent}
-            </button>
+            {canWrite && (
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() => void run(() => send(`/api/invoices/${invoice.id}/rot-rut/requested`, { sent: true }), copy.marked)}
+              >
+                {busy ? copy.working : copy.markSent}
+              </button>
+            )}
             <a className="textLink" href={SKATTEVERKET_URL} target="_blank" rel="noreferrer">
               {copy.eService}
             </a>
@@ -274,30 +300,34 @@ export const RotRutPanel = ({ locale, invoice }: { locale: Locale; invoice: RotR
       {invoice.stage === "requested" && (
         <>
           <p>{copy.waiting(money(invoice.deduction), invoice.requestedAt ?? "-")}</p>
-          <div className="row">
-            <button
-              type="button"
-              onClick={() => {
-                setError(null);
-                setDate(todayIso());
-                setAmount(String(invoice.deduction));
-                setPayoutOpen(true);
-              }}
-            >
-              {copy.payout}
-            </button>
-            <a className="button secondary" href={fileUrl}>
-              {copy.downloadAgain}
-            </a>
-            <button
-              type="button"
-              className="secondary"
-              disabled={busy}
-              onClick={() => void run(() => send(`/api/invoices/${invoice.id}/rot-rut/requested`, { sent: false }), copy.unmarked)}
-            >
-              {copy.undoSent}
-            </button>
-          </div>
+          {canWrite && (
+            <div className="row">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setDate(todayIso());
+                  setAmount(String(invoice.deduction));
+                  setPayoutOpen(true);
+                }}
+              >
+                {copy.payout}
+              </button>
+              <a className="button secondary" href={fileUrl}>
+                {copy.downloadAgain}
+              </a>
+              <button
+                type="button"
+                className="secondary"
+                disabled={busy}
+                onClick={() =>
+                  void run(() => send(`/api/invoices/${invoice.id}/rot-rut/requested`, { sent: false }), copy.unmarked)
+                }
+              >
+                {copy.undoSent}
+              </button>
+            </div>
+          )}
           {values}
         </>
       )}
@@ -315,7 +345,7 @@ export const RotRutPanel = ({ locale, invoice }: { locale: Locale; invoice: RotR
               {copy.shortfall(money(invoice.shortfall), money(invoice.deduction), money(invoice.customerRemaining))}
             </p>
           )}
-          {confirmUndo ? (
+          {!canWrite ? null : confirmUndo ? (
             <div className="stack" style={{ gap: 6 }}>
               <span className="note">{copy.undoPayoutConfirm}</span>
               <div className="row">
@@ -350,7 +380,8 @@ export const RotRutPanel = ({ locale, invoice }: { locale: Locale; invoice: RotR
             className="stack"
             onSubmit={(event) => {
               event.preventDefault();
-              if (!Number.isFinite(received) || received < 0 || received > invoice.deduction + 0.004) return setError(copy.tooHigh);
+              if (!Number.isFinite(received) || received < 0 || received > invoice.deduction + 0.004)
+                return setError(copy.tooHigh);
               void run(
                 () =>
                   send(`/api/invoices/${invoice.id}/rot-rut/payout`, {
@@ -365,7 +396,13 @@ export const RotRutPanel = ({ locale, invoice }: { locale: Locale; invoice: RotR
             <div className="row" style={{ alignItems: "flex-end" }}>
               <label className="stack">
                 {copy.payoutAmount}
-                <input inputMode="decimal" value={amount} onChange={(event) => setAmount(event.target.value)} required autoFocus />
+                <input
+                  inputMode="decimal"
+                  value={amount}
+                  onChange={(event) => setAmount(event.target.value)}
+                  required
+                  autoFocus
+                />
               </label>
               <label className="stack">
                 {copy.payoutDate}
@@ -379,15 +416,30 @@ export const RotRutPanel = ({ locale, invoice }: { locale: Locale; invoice: RotR
                 />
               </label>
             </div>
-            <p className="note">{Number.isFinite(received) && received > 0 ? copy.payoutBooks(money(received)) : copy.payoutNothing}</p>
+            <p className="note">
+              {Number.isFinite(received) && received > 0
+                ? invoice.accrual
+                  ? copy.payoutBooksAccrual(money(received))
+                  : copy.payoutBooks(money(received))
+                : invoice.accrual
+                  ? copy.payoutNothingAccrual
+                  : copy.payoutNothing}
+            </p>
             {difference > 0 && (
               <>
                 <p>
                   <strong>{copy.lower(money(difference))}</strong>
                 </p>
+                {invoice.accrual && <p className="note">{copy.lowerAccrual}</p>}
                 <label className="stack">
                   {copy.newDue}
-                  <input type="date" value={newDueDate} min={todayIso()} onChange={(event) => setNewDueDate(event.target.value)} required />
+                  <input
+                    type="date"
+                    value={newDueDate}
+                    min={todayIso()}
+                    onChange={(event) => setNewDueDate(event.target.value)}
+                    required
+                  />
                 </label>
               </>
             )}

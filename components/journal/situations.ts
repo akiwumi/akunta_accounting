@@ -15,6 +15,7 @@ export type SituationId =
   | "vat_paid"
   | "vat_refund"
   | "tax_payment"
+  | "capitalise_asset"
   | "depreciation"
   | "year_end_receivables"
   | "year_end_payables";
@@ -30,6 +31,7 @@ export type SituationTemplate =
   | "loan_repayment"
   | "vat_settlement"
   | "tax_payment"
+  | "capitalise_asset"
   | "depreciation"
   | "year_end_receivables"
   | "year_end_payables";
@@ -158,6 +160,15 @@ const sv: SituationGroup[] = [
     id: "yearEnd",
     title: "Bokslut",
     situations: [
+      {
+        id: "capitalise_asset",
+        template: "capitalise_asset",
+        title: "Ett inköp ska vara en inventarie, inte en kostnad",
+        blurb:
+          "Inventarier som kostar mer än ett halvt prisbasbelopp och håller längre än tre år ska tas upp som tillgång och skrivas av. Bokfördes kvittot som en kostnad flyttar du det här till tillgångskontot.",
+        effect:
+          "Kostnaden försvinner ur årets resultat och inköpet står i stället som en tillgång i balansräkningen. Därefter dras det av lite i taget genom avskrivningar. Inga pengar rör sig."
+      },
       {
         id: "depreciation",
         template: "depreciation",
@@ -300,6 +311,15 @@ const en: SituationGroup[] = [
     id: "yearEnd",
     title: "Year end",
     situations: [
+      {
+        id: "capitalise_asset",
+        template: "capitalise_asset",
+        title: "A purchase should be equipment, not a cost",
+        blurb:
+          "Equipment that costs more than half a price base amount (prisbasbelopp) and lasts more than three years must be put on the balance sheet and depreciated. If the receipt was booked as a cost, move it to the asset account here.",
+        effect:
+          "The cost leaves this year's result and the purchase stands as an asset on the balance sheet instead. It is then deducted a little at a time through depreciation. No money moves."
+      },
       {
         id: "depreciation",
         template: "depreciation",

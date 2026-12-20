@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { formatMoney } from "@/lib/data/format";
 import { type Locale } from "@/lib/i18n/locale";
 
@@ -65,6 +66,7 @@ type LedgerTransactionsTableProps = {
 
 export const LedgerTransactionsTable = ({ locale, rows, copy }: LedgerTransactionsTableProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deletingSelected, setDeletingSelected] = useState(false);
   const [rawSelectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -186,32 +188,36 @@ export const LedgerTransactionsTable = ({ locale, rows, copy }: LedgerTransactio
   return (
     <div className="stack">
       {error && <p className="error">{error}</p>}
-      <div className="row">
-        <button
-          type="button"
-          className="secondary"
-          disabled={selectedIds.size === 0 || deletingSelected}
-          onClick={onDeleteSelected}
-        >
-          {deletingSelected ? copy.erasingSelected : copy.eraseSelected}
-        </button>
-        <p className="note">
-          {copy.selectedCount}: {selectedIds.size}
-        </p>
-      </div>
+      {canWrite && (
+        <div className="row">
+          <button
+            type="button"
+            className="secondary"
+            disabled={selectedIds.size === 0 || deletingSelected}
+            onClick={onDeleteSelected}
+          >
+            {deletingSelected ? copy.erasingSelected : copy.eraseSelected}
+          </button>
+          <p className="note">
+            {copy.selectedCount}: {selectedIds.size}
+          </p>
+        </div>
+      )}
       <div className="tableWrap ledgerTableWrap">
         <table>
           <thead>
             <tr>
-              <th>
-                <input
-                  ref={selectAllRef}
-                  type="checkbox"
-                  aria-label={copy.selectAll}
-                  checked={selectableRows.length > 0 && selectedIds.size === selectableRows.length}
-                  onChange={(event) => toggleSelectAll(event.target.checked)}
-                />
-              </th>
+              {canWrite && (
+                <th>
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    aria-label={copy.selectAll}
+                    checked={selectableRows.length > 0 && selectedIds.size === selectableRows.length}
+                    onChange={(event) => toggleSelectAll(event.target.checked)}
+                  />
+                </th>
+              )}
               <th>{ledgerLabels.verification}</th>
               <th>{copy.date}</th>
               <th>{copy.itemPurchased}</th>
@@ -225,21 +231,23 @@ export const LedgerTransactionsTable = ({ locale, rows, copy }: LedgerTransactio
               <th>{copy.reference}</th>
               <th>{copy.journal}</th>
               <th>{copy.input}</th>
-              <th>{copy.erase}</th>
+              {canWrite && <th>{copy.erase}</th>}
             </tr>
           </thead>
           <tbody>
             {rows.map((txn) => (
               <tr key={txn.id}>
-                <td>
-                  <input
-                    type="checkbox"
-                    aria-label={`${copy.selectRow} ${txn.description}`}
-                    checked={selectedIds.has(txn.id)}
-                    disabled={txn.status !== "ACTIVE"}
-                    onChange={(event) => toggleRow(txn.id, event.target.checked)}
-                  />
-                </td>
+                {canWrite && (
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`${copy.selectRow} ${txn.description}`}
+                      checked={selectedIds.has(txn.id)}
+                      disabled={txn.status !== "ACTIVE"}
+                      onChange={(event) => toggleRow(txn.id, event.target.checked)}
+                    />
+                  </td>
+                )}
                 <td>{txn.verificationNumber}</td>
                 <td>{txn.txnDate.slice(0, 10)}</td>
                 <td>{txn.itemPurchased}</td>
@@ -269,23 +277,25 @@ export const LedgerTransactionsTable = ({ locale, rows, copy }: LedgerTransactio
                     <Link href={`/review/transactions/${txn.id}`}>{copy.reviewTransaction}</Link>
                   )}
                 </td>
-                <td>
-                  {txn.status === "ACTIVE" && (
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={deletingId === txn.id}
-                      onClick={() => onDelete(txn.id)}
-                    >
-                      {deletingId === txn.id ? copy.erasing : copy.erase}
-                    </button>
-                  )}
-                </td>
+                {canWrite && (
+                  <td>
+                    {txn.status === "ACTIVE" && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={deletingId === txn.id}
+                        onClick={() => onDelete(txn.id)}
+                      >
+                        {deletingId === txn.id ? copy.erasing : copy.erase}
+                      </button>
+                    )}
+                  </td>
+                )}
               </tr>
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={15}>{copy.none}</td>
+                <td colSpan={canWrite ? 15 : 13}>{copy.none}</td>
               </tr>
             )}
           </tbody>

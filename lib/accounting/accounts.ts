@@ -128,6 +128,11 @@ export type StandardAccount = { code: string; name: string; type: AccountType };
  * not seed. They are created for the business the first time one is needed.
  */
 const EXTRA_STANDARD_ACCOUNTS: StandardAccount[] = [
+  { code: "1090", name: "Övriga immateriella anläggningstillgångar (Intangible Assets)", type: AccountTypes.ASSET },
+  { code: "1099", name: "Ackumulerade avskrivningar på övriga immateriella anläggningstillgångar (Accumulated Amortisation - Intangibles)", type: AccountTypes.ASSET },
+  { code: "1110", name: "Byggnader (Buildings)", type: AccountTypes.ASSET },
+  { code: "1220", name: "Inventarier, verktyg och installationer (Equipment and Tools)", type: AccountTypes.ASSET },
+  { code: "1226", name: "Bilar och transportmedel (Vehicles)", type: AccountTypes.ASSET },
   { code: "1019", name: "Ackumulerade avskrivningar immateriella tillgångar (Accumulated Amortisation - Intangibles)", type: AccountTypes.ASSET },
   { code: "1119", name: "Ackumulerade avskrivningar på byggnader (Accumulated Depreciation - Buildings)", type: AccountTypes.ASSET },
   { code: "1229", name: "Ackumulerade avskrivningar på inventarier (Accumulated Depreciation - Equipment)", type: AccountTypes.ASSET },
@@ -137,7 +142,8 @@ const EXTRA_STANDARD_ACCOUNTS: StandardAccount[] = [
   { code: "2013", name: "Övriga egna uttag (Owner Withdrawals)", type: AccountTypes.EQUITY },
   { code: "2018", name: "Övriga egna insättningar (Owner Deposits)", type: AccountTypes.EQUITY },
   { code: "2350", name: "Andra långfristiga skulder till kreditinstitut (Bank Loans)", type: AccountTypes.LIABILITY },
-  { code: "3740", name: "Öres- och kronutjämning (Rounding)", type: AccountTypes.INCOME }
+  { code: "3740", name: "Öres- och kronutjämning (Rounding)", type: AccountTypes.INCOME },
+  { code: "7821", name: "Avskrivningar på byggnader (Depreciation - Buildings)", type: AccountTypes.EXPENSE }
 ];
 
 /**
@@ -167,9 +173,9 @@ export const standardNameFor = (code: string, currentName: string | null): strin
 
 /** Accounts the guided journal entries book on. */
 export const JOURNAL_TEMPLATE_ACCOUNT_CODES = [
-  "1019", "1119", "1229", "1249", "1510", "1930", "2012", "2013", "2018", "2350", "2440",
+  "1090", "1099", "1110", "1119", "1220", "1226", "1229", "1510", "1930", "2013", "2018", "2350", "2440",
   "2610", "2620", "2630", "2641", "2650", "3001", "3041", "3046", "3051", "3740", "6570",
-  "7810", "7832", "7834", "7840", "8310", "8410"
+  "7810", "7821", "7832", "8310", "8410"
 ];
 
 /** Accounts the receipt, invoice, salary and payment postings book on. */

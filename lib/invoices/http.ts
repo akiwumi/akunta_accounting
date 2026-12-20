@@ -6,6 +6,7 @@ import { type z } from "zod";
 import { ledgerErrorResponse } from "@/lib/accounting/ledger";
 import { requireAuthContext } from "@/lib/auth/context";
 import { getRequestLocale } from "@/lib/i18n/locale";
+import { AccrualError, accrualErrorText } from "@/lib/invoices/accrual";
 import { RotRutError, rotRutErrorText } from "@/lib/invoices/rotrut";
 
 export const authOrNull = async () => {
@@ -63,4 +64,10 @@ export const postingErrorResponse = (error: unknown, t: (sv: string, en: string)
 export const rotRutErrorResponse = (error: unknown, t: (sv: string, en: string) => string) =>
   error instanceof RotRutError
     ? jsonError(t(rotRutErrorText(error.code, "sv"), rotRutErrorText(error.code, "en")), error.status)
+    : null;
+
+/** A fakturametoden rule that was not met, in the user's language. Null when the error is something else. */
+export const accrualErrorResponse = (error: unknown, t: (sv: string, en: string) => string) =>
+  error instanceof AccrualError
+    ? jsonError(t(accrualErrorText(error.code, "sv"), accrualErrorText(error.code, "en")), error.status)
     : null;

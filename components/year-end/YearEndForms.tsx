@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type Patch = Record<string, unknown>;
@@ -48,6 +50,18 @@ const parseAmount = (raw: string): number | null | "invalid" => {
   return Number(cleaned);
 };
 
+/** Saved answers as text, for someone who can read but not change them. */
+const Facts = ({ rows }: { rows: [string, string][] }) => (
+  <dl style={{ display: "grid", gridTemplateColumns: "minmax(10rem, max-content) 1fr", gap: "10px 24px", margin: 0 }}>
+    {rows.map(([label, value]) => (
+      <div key={label} style={{ display: "contents" }}>
+        <dt style={{ color: "var(--muted)" }}>{label}</dt>
+        <dd style={{ margin: 0, fontVariantNumeric: "tabular-nums" }}>{value || "-"}</dd>
+      </div>
+    ))}
+  </dl>
+);
+
 const shared = (locale: Locale) =>
   locale === "sv"
     ? { save: "Spara", saving: "Sparar...", saved: "Sparat.", failed: "Kunde inte spara.", invalid: "Skriv ett belopp med siffror, till exempel 1250." }
@@ -72,6 +86,15 @@ export const BankBalanceForm = ({
   const { save, saving, error, saved } = useSaveInputs(year, text.failed);
   const [value, setValue] = useState(initial === null ? "" : String(initial).replace(".", locale === "sv" ? "," : "."));
   const [invalid, setInvalid] = useState(false);
+  const { canWrite } = useSessionInfo();
+
+  if (!canWrite) {
+    const shown =
+      initial === null
+        ? ""
+        : initial.toLocaleString(locale === "sv" ? "sv-SE" : "en-GB", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return <Facts rows={[[copy.label, shown]]} />;
+  }
 
   return (
     <form
@@ -122,6 +145,8 @@ export const ConfirmStepButton = ({
 }) => {
   const text = shared(locale);
   const { save, saving, error } = useSaveInputs(year, text.failed);
+  const { canWrite } = useSessionInfo();
+  if (!canWrite) return null;
   return (
     <div className="stack">
       <div className="row">
@@ -176,6 +201,24 @@ export const OwnFiguresForm = ({
     Object.fromEntries([...common, ...rare].map((field) => [field.id, field.value === null ? "" : String(field.value)]))
   );
   const [invalid, setInvalid] = useState<string | null>(null);
+  const { canWrite } = useSessionInfo();
+
+  if (!canWrite) {
+    const filled = [...common, ...rare].filter((field) => field.value !== null);
+    return (
+      <div className="stack">
+        {filled.length > 0 ? (
+          <Facts
+            rows={filled.map((field) => [
+              `${field.number} ${field.label}`,
+              (field.value ?? 0).toLocaleString(locale === "sv" ? "sv-SE" : "en-GB")
+            ])}
+          />
+        ) : null}
+        <ReadOnlyNote locale={locale} />
+      </div>
+    );
+  }
 
   const renderField = (field: OwnFigureField) => (
     <label className="stack" key={field.id}>
@@ -288,6 +331,27 @@ export const SruDetailsForm = ({ locale, year, initial }: { locale: Locale; year
   const [form, setForm] = useState(initial);
   const set = (key: keyof SruDetails) => (event: { target: { value: string } }) =>
     setForm((current) => ({ ...current, [key]: event.target.value }));
+  const { canWrite } = useSessionInfo();
+
+  if (!canWrite) {
+    return (
+      <div className="stack">
+        <Facts
+          rows={[
+            [copy.name, initial.name],
+            [copy.personnummer, initial.personnummer],
+            [copy.address, initial.address],
+            [copy.postalCode, initial.postalCode],
+            [copy.city, initial.city],
+            [copy.email, initial.email],
+            [copy.activity, initial.activity],
+            [copy.helped, initial.helped === "yes" ? copy.yes : initial.helped === "no" ? copy.no : ""]
+          ]}
+        />
+        <ReadOnlyNote locale={locale} />
+      </div>
+    );
+  }
 
   return (
     <form
@@ -374,6 +438,7 @@ export const CloseYearButton = ({
   disabled: boolean;
 }) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const [confirming, setConfirming] = useState(false);
   const [closing, setClosing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -420,6 +485,8 @@ export const CloseYearButton = ({
       setClosing(false);
     }
   };
+
+  if (!canWrite) return <ReadOnlyNote locale={locale} />;
 
   if (!confirming) {
     return (

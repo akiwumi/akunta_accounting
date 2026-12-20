@@ -6,7 +6,8 @@
  *
  *   Owner withdrawal             2013 Övriga egna uttag            / bank
  *   Owner deposit                bank / 2018 Övriga egna insättningar
- *   Private tax paid by the firm 2012 Avräkning för skatter och avgifter / bank
+ *   Private tax paid by the firm 2013 Övriga egna uttag              / bank
+ *     (BAS 2026 has no 2012 any more; older books may still use it)
  *     (preliminary tax, egenavgifter and income tax are the owner's own taxes,
  *      never a cost in the business)
  *   Bank fee                     6570 Bankkostnader                / bank
@@ -16,14 +17,16 @@
  *   Loan repayment               2350 (amortering) + 8410 (ränta) + 6570 (avgift) / bank
  *   VAT paid or refunded         VAT accounts to 2650, then 2650 against bank,
  *                                whole-krona difference to 3740 Öres- och kronutjämning
- *   Depreciation                 7832 / 1229 (inventarier), 7834 / 1249 (bilar),
- *                                7840 / 1119 (byggnader), 7810 / 1019 (immateriella)
+ *   Moving a purchase to assets  1220 inventarier, 1226 bilar, 1110 byggnader,
+ *                                1090 immateriella / the cost account it was booked on
+ *   Depreciation                 7832 / 1229 (inventarier and bilar), 7821 / 1119
+ *                                (byggnader), 7810 / 1099 (immateriella)
  *   Year end, kontantmetoden     unpaid customer invoices: 1510 / 30xx + 26x0
  *                                unpaid supplier bills:    cost + 2641 / 2440
  *                                each reversed on 1 January
  *   Transfer between own accounts  19xx / 19xx
  *
- * Sources are listed in the feature report (bas.se kontoplan, Skatteverket
+ * Checked against BAS kontoplan 2026 v1.1 (bas.se). Other sources: Skatteverket
  * SKV 282, Fortnox, Bokio and Spiris bookkeeping guides).
  *
  * A template only plans the entry. Saving goes through createJournalEntry in
@@ -50,6 +53,7 @@ export const JOURNAL_TEMPLATE_IDS = [
   "loan_repayment",
   "vat_settlement",
   "tax_payment",
+  "capitalise_asset",
   "depreciation",
   "year_end_receivables",
   "year_end_payables"
@@ -138,6 +142,14 @@ const schemas = {
     bankAccount: cashAccount.default("1930"),
     text
   }),
+  capitalise_asset: z.object({
+    date: isoDate,
+    category: z.enum(["equipment", "vehicle", "building", "intangible"]),
+    amount,
+    /** The cost account the purchase was booked on, e.g. 5410 or 4000. */
+    fromAccount: z.string().regex(/^[4-7]\d{3}$/, "Choose the cost account the purchase was booked on."),
+    text
+  }),
   depreciation: z
     .object({
       year,
@@ -192,14 +204,106 @@ const swap = (lines: PlannedLine[]): PlannedLine[] =>
 const withText = (base: string, extra?: string) => (extra ? `${base}: ${extra}` : base).slice(0, 200);
 const endOfDay = (iso: string) => new Date(`${iso}T23:59:59.999Z`);
 
+/**
+ * BAS 2026. Cars and other vehicles sit under inventarier (1226) and share its
+ * depreciation accounts, so equipment and vehicles form one pool. Older books
+ * may still carry vehicles on 1240 to 1249, which count in the same pool.
+ * Immateriella tillgångar use 1090/1099: 1010 to 1019 are not used under K2.
+ */
 const DEPRECIATION_ACCOUNTS = {
-  equipment: { cost: "7832", accumulated: "1229" },
-  vehicle: { cost: "7834", accumulated: "1249" },
-  building: { cost: "7840", accumulated: "1119" },
-  intangible: { cost: "7810", accumulated: "1019" }
+  equipment: { cost: "7832", accumulated: "1229", asset: "1220", pool: "machinery" },
+  vehicle: { cost: "7832", accumulated: "1229", asset: "1226", pool: "machinery" },
+  building: { cost: "7821", accumulated: "1119", asset: "1110", pool: "buildings" },
+  intangible: { cost: "7810", accumulated: "1099", asset: "1090", pool: "intangible" }
 } as const;
 
+type Pool = (typeof DEPRECIATION_ACCOUNTS)[keyof typeof DEPRECIATION_ACCOUNTS]["pool"];
+
+/** Account ranges per pool. Codes ending in 9 hold accumulated depreciation. */
+const POOL_RANGES: Record<Pool, Array<[number, number]>> = {
+  machinery: [
+    [1210, 1229],
+    [1240, 1249]
+  ],
+  buildings: [[1110, 1129]],
+  intangible: [[1010, 1099]]
+};
+
+const CATEGORIES = Object.keys(DEPRECIATION_ACCOUNTS) as Array<keyof typeof DEPRECIATION_ACCOUNTS>;
+const POOLS = Object.keys(POOL_RANGES) as Pool[];
+
+type PoolValue = { cost: number; accumulated: number; bookValue: number };
+
+/**
+ * What stands on the balance sheet per pool of assets at a date: the cost on
+ * the asset accounts and the depreciation booked so far on the x9 accounts.
+ * Depreciation can only be booked against this. Each kind of asset reports
+ * the value of its pool (equipment and vehicles share one).
+ *
+ * Opening balances count only when they are the starting point of the books
+ * (an imported opening balance with no entries before it). Later opening
+ * balances are copies of the closing balance and are already in the entries.
+ */
+export const capitalisedAssets = async (businessId: string, at: Date) => {
+  const codes: string[] = [];
+  for (const pool of POOLS) for (const [from, to] of POOL_RANGES[pool]) for (let n = from; n <= to; n += 1) codes.push(String(n));
+  const accounts = await prisma.account.findMany({ where: { businessId, code: { in: codes } }, select: { id: true, code: true } });
+  const codeById = new Map(accounts.map((account) => [account.id, account.code]));
+  const balance = new Map<string, number>();
+  const add = (code: string, value: number) => balance.set(code, round2((balance.get(code) ?? 0) + value));
+
+  if (accounts.length > 0) {
+    const ids = accounts.map((account) => account.id);
+    const grouped = await prisma.journalLine.groupBy({
+      by: ["accountId"],
+      where: { accountId: { in: ids }, transaction: { businessId, txnDate: { lte: at } } },
+      _sum: { debit: true, credit: true }
+    });
+    for (const row of grouped) add(codeById.get(row.accountId)!, asNumber(row._sum.debit ?? 0) - asNumber(row._sum.credit ?? 0));
+
+    const firstOpening = await prisma.openingBalance.findFirst({
+      where: { businessId, accountId: { in: ids } },
+      orderBy: { fiscalYear: "asc" },
+      select: { fiscalYear: true }
+    });
+    if (firstOpening && firstOpening.fiscalYear <= at.getUTCFullYear()) {
+      const earlier = await prisma.transaction.count({
+        where: { businessId, txnDate: { lt: new Date(Date.UTC(firstOpening.fiscalYear, 0, 1)) } }
+      });
+      if (earlier === 0) {
+        const rows = await prisma.openingBalance.findMany({
+          where: { businessId, accountId: { in: ids }, fiscalYear: firstOpening.fiscalYear }
+        });
+        for (const row of rows) add(codeById.get(row.accountId)!, asNumber(row.amount));
+      }
+    }
+  }
+
+  const pools = {} as Record<Pool, PoolValue>;
+  for (const pool of POOLS) {
+    let cost = 0;
+    let accumulated = 0;
+    for (const [from, to] of POOL_RANGES[pool]) {
+      for (let n = from; n <= to; n += 1) {
+        const value = balance.get(String(n)) ?? 0;
+        // Accumulated depreciation carries a credit balance, shown as a positive amount.
+        if (n % 10 === 9) accumulated = round2(accumulated - value);
+        else cost = round2(cost + value);
+      }
+    }
+    pools[pool] = { cost, accumulated, bookValue: round2(cost - accumulated) };
+  }
+  const result = {} as Record<DepreciationCategory, PoolValue>;
+  for (const category of CATEGORIES) result[category] = pools[DEPRECIATION_ACCOUNTS[category].pool];
+  return result;
+};
+
 export type DepreciationCategory = keyof typeof DEPRECIATION_ACCOUNTS;
+
+const CATEGORY_LABELS = {
+  en: { equipment: "equipment", vehicle: "vehicles", building: "buildings", intangible: "intangible assets" },
+  sv: { equipment: "inventarier", vehicle: "bilar", building: "byggnader", intangible: "immateriella tillgångar" }
+} as const;
 
 const depreciationCategoryOf = (assetCategory: string): DepreciationCategory =>
   assetCategory === "vehicle" || assetCategory === "building" || assetCategory === "intangible"
@@ -440,7 +544,7 @@ export const planTemplate = async (params: {
       return one({
         txnDate: p.date,
         description: withText(base, p.text),
-        lines: [debit("2012", p.amount), credit(p.bankAccount, p.amount)]
+        lines: [debit("2013", p.amount), credit(p.bankAccount, p.amount)]
       });
     }
     case "vat_settlement": {
@@ -451,15 +555,49 @@ export const planTemplate = async (params: {
       const balances = await loadVatBalances(businessId, endOfDay(p.periodEnd));
       return { template, ...planVatSettlement(p, balances, sv) };
     }
+    case "capitalise_asset": {
+      const p = parseParams(template, params.input);
+      const target = DEPRECIATION_ACCOUNTS[p.category].asset;
+      return one({
+        txnDate: p.date,
+        description: withText(sv ? "Omföring av inköp till anläggningstillgång" : "Purchase moved to fixed assets", p.text),
+        lines: [debit(target, p.amount), credit(p.fromAccount, p.amount)]
+      });
+    }
     case "depreciation": {
       const p = parseParams(template, params.input);
-      const lines: PlannedLine[] = [];
-      for (const category of Object.keys(DEPRECIATION_ACCOUNTS) as DepreciationCategory[]) {
-        const value = p[category];
-        if (value <= 0) continue;
-        lines.push(debit(DEPRECIATION_ACCOUNTS[category].cost, value));
-        lines.push(credit(DEPRECIATION_ACCOUNTS[category].accumulated, value));
+      const onBooks = await capitalisedAssets(businessId, yearEndDate(p.year));
+      // You cannot depreciate what is not on the balance sheet: the cost has then already been deducted.
+      const perPool = new Map<Pool, { amount: number; categories: DepreciationCategory[] }>();
+      for (const category of CATEGORIES) {
+        if (p[category] <= 0) continue;
+        const pool = DEPRECIATION_ACCOUNTS[category].pool;
+        const entry = perPool.get(pool) ?? { amount: 0, categories: [] };
+        entry.amount = round2(entry.amount + p[category]);
+        entry.categories.push(category);
+        perPool.set(pool, entry);
       }
+      for (const { amount: value, categories } of perPool.values()) {
+        const bookValue = onBooks[categories[0]].bookValue;
+        if (value > bookValue + 0.005) {
+          const label = categories.map((category) => CATEGORY_LABELS[sv ? "sv" : "en"][category]).join(sv ? " och " : " and ");
+          throw new JournalError(
+            "INPUT",
+            sv
+              ? `Avskrivningen för ${label} (${value} kr) är större än det bokförda värdet på tillgångskontot (${bookValue} kr). Om inköpet bokades som en kostnad, för först över det till tillgångskontot med "Ett inköp ska vara en inventarie, inte en kostnad".`
+              : `The depreciation for ${label} (${value} kr) is more than the value on the asset account (${bookValue} kr). If the purchase was booked as a cost, first move it to the asset account with "A purchase should be equipment, not a cost".`
+          );
+        }
+      }
+      const byAccount = new Map<string, number>();
+      for (const category of CATEGORIES) {
+        if (p[category] <= 0) continue;
+        const { cost, accumulated } = DEPRECIATION_ACCOUNTS[category];
+        byAccount.set(cost, round2((byAccount.get(cost) ?? 0) + p[category]));
+        byAccount.set(`-${accumulated}`, round2((byAccount.get(`-${accumulated}`) ?? 0) + p[category]));
+      }
+      const lines: PlannedLine[] = [];
+      for (const [key, value] of byAccount) lines.push(key.startsWith("-") ? credit(key.slice(1), value) : debit(key, value));
       return one({
         txnDate: `${p.year}-12-31`,
         description: sv ? `Årets avskrivningar ${p.year}` : `Depreciation for ${p.year}`,
@@ -700,11 +838,38 @@ export const suggestDepreciation = async (businessId: string, yearValue: number)
       return { description: detail.description, category, amount: detail.yearDepreciation, method: detail.method };
     });
 
+  // Cost in the register that is not on the balance sheet: usually a purchase
+  // booked straight to a cost account, which must be moved before it can be depreciated.
+  const onBooks = await capitalisedAssets(businessId, yearEndDate(yearValue));
+  const registerCost: Record<DepreciationCategory, number> = { equipment: 0, vehicle: 0, building: 0, intangible: 0 };
+  for (const asset of assets) {
+    if (asset.acquisitionDate > yearEndDate(yearValue)) continue;
+    if (asset.disposalDate && asset.disposalDate < yearStartDate(yearValue)) continue;
+    const category = depreciationCategoryOf(asset.category);
+    registerCost[category] = round2(registerCost[category] + asset.acquisitionCost.toNumber());
+  }
+  // Per pool, the gap goes to the kinds of asset in the order listed, up to each one's register cost.
+  const notOnBooks = { equipment: 0, vehicle: 0, building: 0, intangible: 0 } as Record<DepreciationCategory, number>;
+  for (const pool of POOLS) {
+    const members = CATEGORIES.filter((category) => DEPRECIATION_ACCOUNTS[category].pool === pool);
+    if (members.length === 0) continue;
+    let gap = Math.max(0, round2(members.reduce((total, category) => total + registerCost[category], 0) - onBooks[members[0]].cost));
+    for (const category of members) {
+      const part = Math.min(gap, registerCost[category]);
+      notOnBooks[category] = round2(part);
+      gap = round2(gap - part);
+    }
+  }
+
   return {
     year: yearValue,
     totals,
     assets: rows,
     assetCount: assets.length,
+    /** Value per kind of asset on the balance sheet at 31 December. */
+    onBooks,
+    /** Register cost with no matching asset account balance. */
+    notOnBooks,
     /** Depreciation already booked on the cost accounts this year. */
     alreadyBooked: round2(asNumber(booked._sum.debit ?? 0) - asNumber(booked._sum.credit ?? 0))
   };

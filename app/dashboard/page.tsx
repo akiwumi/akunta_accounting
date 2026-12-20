@@ -4,9 +4,11 @@ import Link from "next/link";
 
 import { buildDashboardSummary } from "@/lib/accounting/reports";
 import { SectionExportBar } from "@/components/layout/SectionExportBar";
+import { MobileHome, type MobileRecentRow } from "@/components/mobile/MobileHome";
+import { TransactionDirections } from "@/lib/domain/enums";
 import { fiscalYearPeriod, formatTaxYearLabel, getFiscalYearStartMonth, parseTaxYear } from "@/lib/data/period";
 import { getClosedTaxYearsForBusiness, getLatestClosedTaxYear } from "@/lib/data/taxYears";
-import { ensureBusiness } from "@/lib/data/business";
+import { ensureBusiness, getBusinessAccess } from "@/lib/data/business";
 import { formatMoney } from "@/lib/data/format";
 import { prisma } from "@/lib/db";
 import { getRequestLocale } from "@/lib/i18n/locale";
@@ -71,6 +73,8 @@ export default async function DashboardPage(props: DashboardPageProps) {
   const numberLocale = locale === "sv" ? "sv-SE" : "en-GB";
 
   const business = await ensureBusiness();
+  // The business details and tax year are set in settings, which only the owner can change.
+  const { isOwner } = await getBusinessAccess();
   const fiscalYearStartMonth = getFiscalYearStartMonth(business.fiscalYearStart);
   const closedTaxYears = await getClosedTaxYearsForBusiness(business.id, fiscalYearStartMonth);
   const requestedYear = parseTaxYear(searchParams?.year);
@@ -112,6 +116,51 @@ export default async function DashboardPage(props: DashboardPageProps) {
       }
     })
   ]);
+  // Phone home: the latest entries and the receipt review count.
+  const [needsReviewCount, latestTransactions] = await Promise.all([
+    prisma.receipt.count({
+      where: { businessId: business.id, deletedAt: null, needsReview: true }
+    }),
+    prisma.transaction.findMany({
+      where: { businessId: business.id, voidedAt: null },
+      orderBy: { txnDate: "desc" },
+      take: 5,
+      select: { id: true, description: true, txnDate: true, grossAmount: true, direction: true }
+    })
+  ]);
+  const mobileRecent: MobileRecentRow[] = latestTransactions.map((txn) => {
+    const direction: MobileRecentRow["direction"] =
+      txn.direction === TransactionDirections.INCOME
+        ? "income"
+        : txn.direction === TransactionDirections.EXPENSE
+          ? "expense"
+          : "neutral";
+    const sign = direction === "income" ? "+" : direction === "expense" ? "−" : "";
+    return {
+      id: txn.id,
+      description: txn.description,
+      dateLabel: txn.txnDate.toLocaleDateString(numberLocale, { day: "numeric", month: "short" }),
+      amountLabel: `${sign}${formatMoney(Number(txn.grossAmount.toString()), "SEK", numberLocale)}`,
+      direction
+    };
+  });
+
+  // Phone home chart: income per month across the selected tax year, in fiscal order.
+  const incomeRows = await prisma.transaction.findMany({
+    where: {
+      businessId: business.id,
+      voidedAt: null,
+      direction: TransactionDirections.INCOME,
+      txnDate: { gte: period.from, lte: period.to }
+    },
+    select: { txnDate: true, grossAmount: true }
+  });
+  const revenueSeries = Array.from({ length: 12 }, () => 0);
+  for (const row of incomeRows) {
+    const index = (row.txnDate.getUTCMonth() - (fiscalYearStartMonth - 1) + 12) % 12;
+    revenueSeries[index] += Number(row.grossAmount.toString());
+  }
+
   const needsInitialTaxYearSetup =
     transactionCount === 0 &&
     receiptCount === 0 &&
@@ -128,9 +177,25 @@ export default async function DashboardPage(props: DashboardPageProps) {
 
   return (
     <section className="page dashboardPage">
-      <h1 className="title">{copy.title}</h1>
+      <h1 className="title dashboardTitleDesktop">{copy.title}</h1>
+
+      <MobileHome
+        locale={locale}
+        businessName={business.name}
+        taxYearLabel={taxYearLabel}
+        profit={formatMoney(summary.operatingProfit, "SEK", numberLocale)}
+        revenue={formatMoney(summary.revenue, "SEK", numberLocale)}
+        expenses={formatMoney(summary.expenses, "SEK", numberLocale)}
+        vatPayable={formatMoney(summary.vatPayable, "SEK", numberLocale)}
+        reviewCount={needsReviewCount}
+        revenueSeries={revenueSeries}
+        seriesStartLabel={period.from.toLocaleDateString(numberLocale, { month: "short", year: "numeric" })}
+        seriesEndLabel={period.to.toLocaleDateString(numberLocale, { month: "short", year: "numeric" })}
+        recent={mobileRecent}
+      />
 
       {/* Company details card — shown when fields are filled in settings */}
+      {hasCompanyDetails || isOwner ? (
       <article className="card dashboardCompanyCard">
         <h2>{copy.companyDetails}</h2>
         {hasCompanyDetails ? (
@@ -156,8 +221,9 @@ export default async function DashboardPage(props: DashboardPageProps) {
           </div>
         )}
       </article>
+      ) : null}
 
-      {needsInitialTaxYearSetup ? (
+      {needsInitialTaxYearSetup && isOwner ? (
         <article className="card dashboardSetupCard">
           <h2>{copy.setupTitle}</h2>
           <p className="note">{copy.setupBody}</p>
@@ -195,7 +261,7 @@ export default async function DashboardPage(props: DashboardPageProps) {
         <p className="note">{copy.customNote}</p>
       </article>
 
-      <div className="grid dashboardKpiGrid" id="summary-kpis">
+      <div className="grid dashboardKpiGrid dashboardDesktopOnly" id="summary-kpis">
         <article className="card dashboardKpiCard">
           <p className="label">
             {copy.revenue} ({taxYearLabel})
@@ -228,7 +294,7 @@ export default async function DashboardPage(props: DashboardPageProps) {
         </article>
       </div>
 
-      <div className="grid dashboardActivityGrid" id="activity-summary">
+      <div className="grid dashboardActivityGrid dashboardDesktopOnly" id="activity-summary">
         <article className="card dashboardKpiCard">
           <p className="label">{copy.transactions}</p>
           <p className="kpi">{transactionCount}</p>

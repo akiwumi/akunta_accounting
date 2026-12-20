@@ -4,9 +4,11 @@ import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
 
 import { AccessDeniedNotice, ReadOnlyBanner } from "@/components/layout/AccessNotices";
+import { BillingBanner } from "@/components/billing/BillingBanner";
 import { AppNav } from "@/components/layout/AppNav";
 import { PageSubNav } from "@/components/layout/PageSubNav";
 import { SessionProvider } from "@/components/layout/SessionContext";
+import { InstallHint } from "@/components/mobile/InstallHint";
 import { UserPreferencesProvider } from "@/components/providers/UserPreferencesProvider";
 import { type Locale } from "@/lib/i18n/locale";
 
@@ -80,6 +82,12 @@ export function AppShellWrapper({
     return <main className="authRouteMain routeFade">{children}</main>;
   }
 
+  // The offline page is cached by the service worker and must look the same
+  // whoever is signed in, so it never gets the app shell.
+  if (pathname === "/offline") {
+    return <main className="offlineMain">{children}</main>;
+  }
+
   if (showAppShell) {
     return (
       <UserPreferencesProvider>
@@ -89,6 +97,8 @@ export function AppShellWrapper({
             <AppNav locale={locale} />
             <div className="appMain">
               <ReadOnlyBanner locale={locale} />
+              <BillingBanner locale={locale} />
+              <InstallHint locale={locale} />
               <PageSubNav locale={locale} />
               <main className="container routeFade">{children}</main>
             </div>

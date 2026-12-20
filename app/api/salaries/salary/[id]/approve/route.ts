@@ -1,69 +1,37 @@
 import { NextResponse } from "next/server";
 
-import { asNumber } from "@/lib/accounting/math";
 import { requireAuthContext } from "@/lib/auth/context";
-import { PAYROLL_PRISMA_NOT_READY, isPayrollPrismaReady, prisma } from "@/lib/db";
+import { PAYROLL_PRISMA_NOT_READY, isPayrollPrismaReady } from "@/lib/db";
+import { payrollErrorResponse, serializeEntry } from "@/lib/payroll/http";
+import { approveSalary, reopenSalary } from "@/lib/payroll/service";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
-type RouteContext = {
-  params: Promise<{
-    id: string;
-  }>;
-};
+type RouteContext = { params: Promise<{ id: string }> };
 
+/** POST: approve a draft, which freezes its amounts. */
 export async function POST(_request: Request, context: RouteContext) {
-  if (!isPayrollPrismaReady()) {
-    return NextResponse.json({ error: PAYROLL_PRISMA_NOT_READY }, { status: 503 });
+  if (!isPayrollPrismaReady()) return NextResponse.json({ error: PAYROLL_PRISMA_NOT_READY }, { status: 503 });
+  try {
+    const { businessId } = await requireAuthContext();
+    const { id } = await context.params;
+    const entry = await approveSalary({ businessId, salaryEntryId: id });
+    return NextResponse.json({ salaryEntry: serializeEntry(entry) });
+  } catch (error) {
+    return payrollErrorResponse(error);
   }
+}
 
-  const salaryEntryId = (await context.params).id;
-  if (!salaryEntryId) {
-    return NextResponse.json({ error: "Missing salary entry id." }, { status: 400 });
+/** DELETE: take back the approval of a salary that is not paid yet. */
+export async function DELETE(_request: Request, context: RouteContext) {
+  if (!isPayrollPrismaReady()) return NextResponse.json({ error: PAYROLL_PRISMA_NOT_READY }, { status: 503 });
+  try {
+    const { businessId } = await requireAuthContext();
+    const { id } = await context.params;
+    const entry = await reopenSalary({ businessId, salaryEntryId: id });
+    return NextResponse.json({ salaryEntry: serializeEntry(entry) });
+  } catch (error) {
+    return payrollErrorResponse(error);
   }
-
-  const { businessId } = await requireAuthContext();
-  const entry = await prisma.salaryEntry.findFirst({
-    where: {
-      id: salaryEntryId,
-      businessId
-    }
-  });
-  if (!entry) {
-    return NextResponse.json({ error: "Salary entry not found." }, { status: 404 });
-  }
-  if (entry.status === "PAID") {
-    return NextResponse.json({ error: "Salary entry is already paid." }, { status: 409 });
-  }
-  if (entry.status === "APPROVED") {
-    return NextResponse.json({
-      salaryEntry: {
-        id: entry.id,
-        status: entry.status,
-        approvedAt: entry.approvedAt?.toISOString() ?? null
-      }
-    });
-  }
-
-  const updated = await prisma.salaryEntry.update({
-    where: { id: entry.id },
-    data: {
-      status: "APPROVED",
-      approvedAt: new Date()
-    }
-  });
-
-  return NextResponse.json({
-    salaryEntry: {
-      id: updated.id,
-      payrollDate: updated.payrollDate.toISOString().slice(0, 10),
-      taxableGross: asNumber(updated.taxableGross),
-      netSalary: asNumber(updated.netSalary),
-      status: updated.status,
-      approvedAt: updated.approvedAt?.toISOString() ?? null,
-      paidAt: updated.paidAt?.toISOString() ?? null,
-      transactionId: updated.transactionId
-    }
-  });
 }

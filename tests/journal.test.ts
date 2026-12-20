@@ -136,7 +136,7 @@ test("each simple guided template books a balanced entry on the expected account
     {
       template: "tax_payment",
       input: { amount: 4200, kind: "preliminary", confirmPrivate: true },
-      lines: "1930 C 4200.00 | 2012 D 4200.00"
+      lines: "1930 C 4200.00 | 2013 D 4200.00"
     },
     {
       template: "transfer",
@@ -163,7 +163,7 @@ test("each simple guided template books a balanced entry on the expected account
   }
 
   // Every template id is covered by a test in this file.
-  const covered = new Set([...cases.map((c) => c.template), "vat_settlement", "depreciation", "year_end_receivables", "year_end_payables"]);
+  const covered = new Set([...cases.map((c) => c.template), "vat_settlement", "capitalise_asset", "depreciation", "year_end_receivables", "year_end_payables"]);
   assert.deepEqual([...JOURNAL_TEMPLATE_IDS].filter((id) => !covered.has(id)), []);
 });
 
@@ -171,9 +171,8 @@ test("accounts the default chart lacks are created on first use, with BAS names"
   const byCode = async (code: string) =>
     prisma.account.findUniqueOrThrow({ where: { businessId_code: { businessId, code } } });
 
-  // 2012, 2013 and 2018 are part of the default chart; the rest were created by the entries above.
+  // 2013 and 2018 are part of the default chart; the rest were created by the entries above.
   assert.equal((await byCode("2018")).type, "EQUITY");
-  assert.equal((await byCode("2012")).type, "EQUITY");
   assert.equal((await byCode("2350")).type, "LIABILITY");
   assert.equal((await byCode("1940")).type, "ASSET");
   // In BAS 2013 is the owner's withdrawals.
@@ -231,13 +230,32 @@ test("depreciation is suggested from the asset register and booked per kind of a
   assert.equal(suggestion.totals.vehicle, 20000);
   assert.equal(suggestion.alreadyBooked, 0);
 
+  // Nothing is on an asset account yet: the purchases were booked as costs, so
+  // depreciating them would deduct them twice. The suggestion says so and saving is refused.
+  assert.deepEqual(suggestion.notOnBooks, { equipment: 40000, vehicle: 100000, building: 0, intangible: 0 });
+  await rejectsWith(save("depreciation", { year: 2041, ...suggestion.totals }), "INPUT", /tillgångskonto|asset account/i);
+
+  // Moving the purchases from the cost account to the asset accounts takes the cost out of the result.
+  const move = await save("capitalise_asset", { date: "2041-05-01", category: "equipment", amount: 40000, fromAccount: "5410" });
+  assertBalanced(move.transactions[0]);
+  assert.equal(shape(move.transactions[0]), "1220 D 40000.00 | 5410 C 40000.00");
+  await save("capitalise_asset", { date: "2041-05-01", category: "vehicle", amount: 100000, fromAccount: "5410" });
+  await rejectsWith(save("capitalise_asset", { date: "2041-05-01", category: "vehicle", amount: 5, fromAccount: "1930" }), "INPUT");
+  const onBooks = await suggestDepreciation(businessId, 2041);
+  assert.deepEqual(onBooks.notOnBooks, { equipment: 0, vehicle: 0, building: 0, intangible: 0 });
+  // Equipment and vehicles share one pool under BAS 2026.
+  assert.equal(onBooks.onBooks.vehicle.bookValue, 140000);
+
   const { transactions } = await save("depreciation", { year: 2041, ...suggestion.totals });
   const [entry] = transactions;
   assertBalanced(entry);
-  assert.equal(shape(entry), "1229 C 8000.00 | 1249 C 20000.00 | 7832 D 8000.00 | 7834 D 20000.00");
+  assert.equal(shape(entry), "1229 C 28000.00 | 7832 D 28000.00");
   assert.equal(entry.txnDate.toISOString().slice(0, 10), "2041-12-31");
 
   assert.equal((await suggestDepreciation(businessId, 2041)).alreadyBooked, 28000);
+  // 112 000 is left on the books for equipment and vehicles: more than that cannot be depreciated.
+  await rejectsWith(save("depreciation", { year: 2041, vehicle: 100000, equipment: 12000.01 }), "INPUT", /tillgångskonto|asset account/i);
+  await rejectsWith(save("depreciation", { year: 2041, building: 1 }), "INPUT", /tillgångskonto|asset account/i);
 });
 
 // ─── Free entries: what is refused ───────────────────────────────────────────
@@ -422,7 +440,7 @@ test("the VAT settlement empties the VAT accounts and does not disturb the VAT r
   assertBalanced(entry);
   assert.equal(
     shape(entry),
-    "1930 C 2370.00 | 2610 D 2870.00 | 2641 C 500.00 | 2650 C 2370.00 | 2650 D 2370.00"
+    "1930 C 2370.00 | 2610 D 2750.00 | 2620 D 120.00 | 2641 C 500.00 | 2650 C 2370.00 | 2650 D 2370.00"
   );
   assert.equal(entry.direction, TransactionDirections.TRANSFER);
 
@@ -662,7 +680,8 @@ test("an account can be renamed, and deactivated only when nothing depends on it
 test("the chart shows the year's balance and an account's entries carry a running balance", async () => {
   const list2041 = await listAccountsWithBalances(businessId, 2041);
   const find = (code: string) => list2041.find((account) => account.code === code);
-  assert.equal(find("2013")?.balance, -5000, "withdrawals lower equity");
+  // The 5 000 withdrawal and the 4 200 private tax: both are owner withdrawals under BAS 2026.
+  assert.equal(find("2013")?.balance, -9200, "withdrawals lower equity");
   assert.equal(find("2018")?.balance, 20000);
   assert.equal(find("6570")?.balance, 124);
   assert.equal(find("1930")?.isProtected, true);

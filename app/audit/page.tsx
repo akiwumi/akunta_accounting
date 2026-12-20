@@ -28,6 +28,14 @@ function actionLabel(action: string, sv: boolean): string {
     PAY:         ["Betald",     "Paid"],
     SUBMIT:      ["Inlämnad",   "Submitted"],
     LOCK:        ["Låst",       "Locked"],
+    VOID:        ["Makulerad",  "Cancelled"],
+    IMPORT:      ["Importerad", "Imported"],
+    RECONCILE_MATCH:   ["Matchad mot verifikation", "Matched to entry"],
+    RECONCILE_INVOICE: ["Matchad mot faktura",      "Matched to invoice"],
+    RECONCILE_RECEIPT: ["Matchad mot kvitto",       "Matched to receipt"],
+    RECONCILE_BOOK:    ["Bokförd från bankrad",     "Booked from bank line"],
+    RECONCILE_IGNORE:  ["Hoppades över",            "Skipped"],
+    RECONCILE_REOPEN:  ["Öppnad igen",              "Reopened"],
     EXPORT:      ["Exporterad", "Exported"],
     LOGIN:       ["Inloggad",   "Logged in"],
     LOGOUT:      ["Utloggad",   "Logged out"],
@@ -54,6 +62,9 @@ function entityTypeLabel(type: string, sv: boolean): string {
     InvoicePayment:     ["Betalning",      "Payment"],
     FixedAsset:         ["Inventarium",    "Fixed asset"],
     MileageEntry:       ["Körjournal",     "Mileage entry"],
+    BankImportBatch:    ["Bankimport",     "Bank import"],
+    BankStatementBalance: ["Banksaldo",    "Bank balance"],
+    BankRule:           ["Bankregel",      "Bank rule"],
   };
   const [s, e] = map[type] ?? [type, type];
   return sv ? s : e;

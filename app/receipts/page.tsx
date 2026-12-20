@@ -2,10 +2,11 @@ export const dynamic = "force-dynamic";
 
 import { ManualReceiptForm } from "@/components/forms/ManualReceiptForm";
 import { ReceiptUploadForm } from "@/components/forms/ReceiptUploadForm";
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
 import { SectionExportBar } from "@/components/layout/SectionExportBar";
 import { ReceiptsTable } from "@/components/receipts/ReceiptsTable";
 import { asNumber } from "@/lib/accounting/math";
-import { ensureBusiness } from "@/lib/data/business";
+import { ensureBusiness, getBusinessAccess } from "@/lib/data/business";
 import { calendarMonthPeriod, calendarYearPeriod, parseMonth, parseTaxYear } from "@/lib/data/period";
 import { prisma } from "@/lib/db";
 import { getRequestLocale } from "@/lib/i18n/locale";
@@ -116,6 +117,7 @@ export default async function ReceiptsPage(props: ReceiptsPageProps) {
         };
 
   const business = await ensureBusiness();
+  const { canWrite } = await getBusinessAccess();
   const isAllView = searchParams?.view === "all";
   const nowYear = new Date().getUTCFullYear();
   const minReceipt = await prisma.receipt.aggregate({
@@ -213,23 +215,31 @@ export default async function ReceiptsPage(props: ReceiptsPageProps) {
         }}
       />
 
-      <article className="card" id="upload">
-        <h2>{copy.uploadTitle}</h2>
-        <ReceiptUploadForm
-          locale={locale}
-          activeYear={selectedYear}
-          activeMonth={selectedMonth ?? null}
-        />
-      </article>
+      {canWrite ? (
+        <>
+          <article className="card" id="upload">
+            <h2>{copy.uploadTitle}</h2>
+            <ReceiptUploadForm
+              locale={locale}
+              activeYear={selectedYear}
+              activeMonth={selectedMonth ?? null}
+            />
+          </article>
 
-      <article className="card" id="manual-entry">
-        <h2>{copy.manualTitle}</h2>
-        <ManualReceiptForm
-          locale={locale}
-          activeYear={selectedYear}
-          activeMonth={selectedMonth ?? null}
-        />
-      </article>
+          <article className="card" id="manual-entry">
+            <h2>{copy.manualTitle}</h2>
+            <ManualReceiptForm
+              locale={locale}
+              activeYear={selectedYear}
+              activeMonth={selectedMonth ?? null}
+            />
+          </article>
+        </>
+      ) : (
+        <article className="card" id="upload">
+          <ReadOnlyNote locale={locale} />
+        </article>
+      )}
 
       <article className="card" id="receipt-filters">
         <h2>{copy.filterTitle}</h2>

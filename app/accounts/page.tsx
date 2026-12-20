@@ -5,7 +5,7 @@ import Link from "next/link";
 import { resolveAccountYear } from "@/app/accounts/years";
 import { AccountsBrowser } from "@/components/accounts/AccountsBrowser";
 import { BAS_CLASS_NAMES, listAccountsWithBalances, type BasClass } from "@/lib/accounting/accounts";
-import { ensureBusiness } from "@/lib/data/business";
+import { ensureBusiness, getBusinessAccess } from "@/lib/data/business";
 import { getRequestLocale } from "@/lib/i18n/locale";
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
@@ -36,6 +36,7 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
       };
 
   const business = await ensureBusiness();
+  const { canWrite } = await getBusinessAccess();
   const { year, years } = await resolveAccountYear(business.id, first(params.year));
   const accounts = await listAccountsWithBalances(business.id, year);
 
@@ -64,9 +65,11 @@ export default async function AccountsPage({ searchParams }: { searchParams: Sea
         <button type="submit" className="secondary">
           {copy.show}
         </button>
-        <Link className="button tertiary" href="/journal" style={{ marginLeft: "auto" }}>
-          {copy.journal}
-        </Link>
+        {canWrite ? (
+          <Link className="button tertiary" href="/journal" style={{ marginLeft: "auto" }}>
+            {copy.journal}
+          </Link>
+        ) : null}
       </form>
 
       <AccountsBrowser

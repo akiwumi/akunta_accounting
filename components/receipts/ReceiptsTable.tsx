@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useMemo, useRef, useState } from "react";
 
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type ReceiptRow = {
@@ -73,6 +74,7 @@ const formatMoney = (value: number, currency: string | null, locale: Locale) => 
 
 export const ReceiptsTable = ({ locale, rows, copy }: ReceiptsTableProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deletingSelected, setDeletingSelected] = useState(false);
   const [rawSelectedIds, setSelectedIds] = useState<Set<string>>(new Set());
@@ -163,32 +165,36 @@ export const ReceiptsTable = ({ locale, rows, copy }: ReceiptsTableProps) => {
   return (
     <div className="stack">
       {error && <p className="error">{error}</p>}
-      <div className="row">
-        <button
-          type="button"
-          className="secondary"
-          disabled={selectedIds.size === 0 || deletingSelected}
-          onClick={onDeleteSelected}
-        >
-          {deletingSelected ? copy.deletingSelected : copy.deleteSelected}
-        </button>
-        <p className="note">
-          {copy.selectedCount}: {selectedIds.size}
-        </p>
-      </div>
+      {canWrite && (
+        <div className="row">
+          <button
+            type="button"
+            className="secondary"
+            disabled={selectedIds.size === 0 || deletingSelected}
+            onClick={onDeleteSelected}
+          >
+            {deletingSelected ? copy.deletingSelected : copy.deleteSelected}
+          </button>
+          <p className="note">
+            {copy.selectedCount}: {selectedIds.size}
+          </p>
+        </div>
+      )}
       <div className="tableWrap receiptsTableWrap">
         <table>
           <thead>
             <tr>
-              <th>
-                <input
-                  ref={selectAllRef}
-                  type="checkbox"
-                  aria-label={copy.selectAll}
-                  checked={rows.length > 0 && selectedIds.size === rows.length}
-                  onChange={(event) => toggleSelectAll(event.target.checked)}
-                />
-              </th>
+              {canWrite && (
+                <th>
+                  <input
+                    ref={selectAllRef}
+                    type="checkbox"
+                    aria-label={copy.selectAll}
+                    checked={rows.length > 0 && selectedIds.size === rows.length}
+                    onChange={(event) => toggleSelectAll(event.target.checked)}
+                  />
+                </th>
+              )}
               <th>{copy.issueDate}</th>
               <th>{copy.createdDate}</th>
               <th>{copy.receiptNumber}</th>
@@ -203,14 +209,16 @@ export const ReceiptsTable = ({ locale, rows, copy }: ReceiptsTableProps) => {
           <tbody>
             {rows.map((receipt) => (
               <tr key={receipt.id}>
-                <td>
-                  <input
-                    type="checkbox"
-                    aria-label={`${copy.selectRow} ${receipt.receiptNumber ?? receipt.originalFileName}`}
-                    checked={selectedIds.has(receipt.id)}
-                    onChange={(event) => toggleRow(receipt.id, event.target.checked)}
-                  />
-                </td>
+                {canWrite && (
+                  <td>
+                    <input
+                      type="checkbox"
+                      aria-label={`${copy.selectRow} ${receipt.receiptNumber ?? receipt.originalFileName}`}
+                      checked={selectedIds.has(receipt.id)}
+                      onChange={(event) => toggleRow(receipt.id, event.target.checked)}
+                    />
+                  </td>
+                )}
                 <td>{receipt.receiptDate ? receipt.receiptDate.slice(0, 10) : "-"}</td>
                 <td>{receipt.createdAt.slice(0, 10)}</td>
                 <td>{receipt.receiptNumber ?? "-"}</td>
@@ -228,21 +236,23 @@ export const ReceiptsTable = ({ locale, rows, copy }: ReceiptsTableProps) => {
                     <Link className="button secondary" href={`/review/receipts/${receipt.id}`}>
                       {copy.review}
                     </Link>
-                    <button
-                      type="button"
-                      className="secondary"
-                      disabled={deletingId === receipt.id}
-                      onClick={() => onDelete(receipt.id)}
-                    >
-                      {deletingId === receipt.id ? copy.deleting : copy.delete}
-                    </button>
+                    {canWrite && (
+                      <button
+                        type="button"
+                        className="secondary"
+                        disabled={deletingId === receipt.id}
+                        onClick={() => onDelete(receipt.id)}
+                      >
+                        {deletingId === receipt.id ? copy.deleting : copy.delete}
+                      </button>
+                    )}
                   </div>
                 </td>
               </tr>
             ))}
             {rows.length === 0 && (
               <tr>
-                <td colSpan={10}>{copy.none}</td>
+                <td colSpan={canWrite ? 10 : 9}>{copy.none}</td>
               </tr>
             )}
           </tbody>

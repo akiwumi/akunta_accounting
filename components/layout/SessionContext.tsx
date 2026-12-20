@@ -74,9 +74,17 @@ export function SessionProvider({ children }: { children: ReactNode }) {
     };
     load();
     const timer = setInterval(load, REFRESH_MS);
+    // A role changed by the owner shows as soon as the person comes back to the tab.
+    const onVisible = () => {
+      if (document.visibilityState === "visible") load();
+    };
+    window.addEventListener("focus", load);
+    document.addEventListener("visibilitychange", onVisible);
     return () => {
       active = false;
       clearInterval(timer);
+      window.removeEventListener("focus", load);
+      document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
 

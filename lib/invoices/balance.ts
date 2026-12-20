@@ -12,6 +12,10 @@
  * what the customer has left to pay, so status, overdue and reminders all
  * follow the customer's part. If Skatteverket pays out less than requested,
  * its part shrinks to what it paid and the difference is the customer's.
+ *
+ * Written off (konstaterad kundförlust, fakturametoden only): the written-off
+ * amount is no longer owed. Paid beyond what is owed (overpaid): kept as the
+ * customer's credit until refunded, which is a negative payment row.
  */
 
 import { type Prisma, type PrismaClient } from "@prisma/client";
@@ -51,7 +55,12 @@ type BalanceInvoice = {
   rotRutDeduction?: unknown;
   rotRutPaidOutAt?: Date | null;
   rotRutDetailsJson?: string | null;
+  writtenOffAmount?: unknown;
+  writtenOffAt?: Date | null;
+  ledgerMethod?: string | null;
 };
+
+const writtenOffOf = (invoice: BalanceInvoice) => round2(asNumber(invoice.writtenOffAmount ?? 0) || 0);
 
 const paidOf = (invoice: BalanceInvoice) => {
   // Marked paid before payment rows existed. (A credit-only settlement has no paidAt.)
@@ -91,17 +100,23 @@ export const invoiceAmounts = (invoice: BalanceInvoice) => {
   const creditedAmount = round2(invoice.creditNotes.reduce((sum, row) => sum + asNumber(row.amount), 0));
   const paidAmount = paidOf(invoice);
   const skatteverket = rotRutSkatteverketAmount(invoice);
+  const writtenOffAmount = writtenOffOf(invoice);
+  const customerDue = round2(grossAmount - skatteverket.share - writtenOffAmount);
   return {
     grossAmount,
-    /** Paid by the customer. */
+    /** Paid by the customer (refunds of overpayments are negative payments). */
     paidAmount,
     creditedAmount,
+    /** Konstaterad kundförlust: the part of the customer's debt written off. */
+    writtenOffAmount,
+    /** Paid beyond the customer's part, not yet paid back. (A credit note's refund is in pendingRefund instead.) */
+    overpaidAmount: Math.max(0, round2(paidAmount - customerDue)),
     /** ROT/RUT: the part of the invoice the customer does not owe. 0 on other invoices. */
     skatteverketAmount: skatteverket.share,
     /** ROT/RUT: what Skatteverket has paid out. 0 until the payout is registered. */
     skatteverketReceived: skatteverket.received,
     /** What the customer still owes. */
-    remainingAmount: Math.max(0, round2(grossAmount - skatteverket.share - paidAmount - creditedAmount)),
+    remainingAmount: Math.max(0, round2(customerDue - paidAmount - creditedAmount)),
     /** Money received that has been credited but not yet booked as paid back. */
     pendingRefund: round2(creditNoteRefunds(invoice).reduce((sum, note) => sum + note.pendingRefund, 0))
   };
@@ -113,9 +128,14 @@ export const storedStatusFor = (amounts: {
   paidAmount: number;
   creditedAmount: number;
   skatteverketAmount?: number;
+  writtenOffAmount?: number;
 }) => {
   const remaining = round2(
-    amounts.grossAmount - (amounts.skatteverketAmount ?? 0) - amounts.paidAmount - amounts.creditedAmount
+    amounts.grossAmount -
+      (amounts.skatteverketAmount ?? 0) -
+      (amounts.writtenOffAmount ?? 0) -
+      amounts.paidAmount -
+      amounts.creditedAmount
   );
   if (remaining <= 0.009) return "PAID";
   if (amounts.paidAmount > 0 || amounts.creditedAmount > 0) return "PARTIAL";
@@ -132,19 +152,26 @@ export const storedStatusFor = (amounts: {
  * that day, and a payout or "paid" date after it counts as not yet happened.
  * Used for the year end, where income not yet received on 31 December (from
  * the customer or from Skatteverket) is booked as a receivable.
+ *
+ * `bookedAtIssue`: the invoice was booked when issued (fakturametoden), so
+ * what is open is already on 1510 and 1513 and must not be booked again by
+ * the kontantmetoden year-end entry.
  */
 export const invoiceOpenAmounts = (invoice: BalanceInvoice, asAt?: Date) => {
   const paidOut = invoice.rotRutPaidOutAt && (!asAt || invoice.rotRutPaidOutAt <= asAt) ? invoice.rotRutPaidOutAt : null;
+  const writtenOff = !invoice.writtenOffAt || !asAt || invoice.writtenOffAt <= asAt;
   const amounts = invoiceAmounts({
     ...invoice,
     paidAt: invoice.paidAt && (!asAt || invoice.paidAt <= asAt) ? invoice.paidAt : null,
-    rotRutPaidOutAt: paidOut
+    rotRutPaidOutAt: paidOut,
+    writtenOffAmount: writtenOff ? invoice.writtenOffAmount : 0
   });
   const live = invoice.status !== "VOID";
   const pendingClaim = live && isRotRutType(invoice.rotRutType) && !paidOut && amounts.creditedAmount <= 0;
   return {
     customer: live ? amounts.remainingAmount : 0,
-    skatteverket: pendingClaim ? amounts.skatteverketAmount : 0
+    skatteverket: pendingClaim ? amounts.skatteverketAmount : 0,
+    bookedAtIssue: invoice.ledgerMethod === "fakturametoden"
   };
 };
 
@@ -159,6 +186,9 @@ export const invoiceOpenSelect = (asAt: Date) =>
     rotRutDeduction: true,
     rotRutPaidOutAt: true,
     rotRutDetailsJson: true,
+    ledgerMethod: true,
+    writtenOffAmount: true,
+    writtenOffAt: true,
     payments: { where: { paymentDate: { lte: asAt } }, select: { amount: true, transaction: { select: { voidedAt: true } } } },
     creditNotes: { where: { issueDate: { lte: asAt } }, select: { amount: true } }
   }) satisfies Prisma.InvoiceSelect;
@@ -179,7 +209,8 @@ export const invoiceOpenVat = (invoice: BalanceInvoice & { vatAmount: unknown },
  * to come in on invoices issued up to `end` must be in the year's last VAT
  * return, although nothing has been paid. Counts unpaid and part-paid
  * invoices and ROT/RUT reductions Skatteverket has not yet paid out, as
- * things stand now.
+ * things stand now. Invoices booked when issued (fakturametoden) are left
+ * out: their VAT was reported on the invoice date.
  */
 export const loadUnreportedInvoiceVat = async (db: PrismaClient | Prisma.TransactionClient, input: { businessId: string; end: Date }) => {
   const invoices = await db.invoice.findMany({
@@ -188,7 +219,10 @@ export const loadUnreportedInvoiceVat = async (db: PrismaClient | Prisma.Transac
       issueDate: { lte: input.end },
       vatAmount: { not: 0 },
       status: { not: "VOID" },
-      OR: [{ status: { in: ["UNPAID", "PARTIAL"] } }, { rotRutType: { not: null }, rotRutPaidOutAt: null }]
+      AND: [
+        { OR: [{ status: { in: ["UNPAID", "PARTIAL"] } }, { rotRutType: { not: null }, rotRutPaidOutAt: null }] },
+        { OR: [{ ledgerMethod: null }, { ledgerMethod: { not: "fakturametoden" } }] }
+      ]
     },
     include: invoiceBalanceInclude
   });

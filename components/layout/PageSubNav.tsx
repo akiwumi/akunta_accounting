@@ -37,8 +37,9 @@ const tabs = {
     { href: "/invoices#invoice-list", label: { en: "Invoice List", sv: "Fakturalista" } }
   ],
   imports: [
-    { href: "/imports#import-upload", label: { en: "Import CSV", sv: "Importera CSV" } },
-    { href: "/imports#import-history", label: { en: "Import History", sv: "Importhistorik" } }
+    { href: "/reconciliation#import", label: { en: "Import statement", sv: "Importera kontoutdrag" } },
+    { href: "/reconciliation#lines", label: { en: "Bank lines", sv: "Bankrader" } },
+    { href: "/reconciliation#balance", label: { en: "Balance check", sv: "Saldokontroll" } }
   ],
   transactions: [
     { href: "/transactions#add-payment", label: { en: "Add Payment", sv: "Lägg till betalning" } },
@@ -98,7 +99,7 @@ const sections: SubNavConfig[] = [
   },
   { isMatch: (pathname) => pathname.startsWith("/receipts"), title: { en: "Receipts", sv: "Kvitton" }, tabs: tabs.receipts },
   { isMatch: (pathname) => pathname.startsWith("/invoices"), title: { en: "Invoices", sv: "Fakturor" }, tabs: tabs.invoices },
-  { isMatch: (pathname) => pathname.startsWith("/imports"), title: { en: "Bank CSV", sv: "Bank-CSV" }, tabs: tabs.imports },
+  { isMatch: (pathname) => pathname.startsWith("/reconciliation"), title: { en: "Bank reconciliation", sv: "Bankavstämning" }, tabs: tabs.imports },
   {
     isMatch: (pathname) => pathname.startsWith("/transactions"),
     title: { en: "Transactions", sv: "Transaktioner" },

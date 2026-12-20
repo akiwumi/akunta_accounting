@@ -68,6 +68,8 @@ export type InvoicePdfInput = {
     approvedAmount?: number | null;
     /** The buyer's personnummer, formatted. */
     personnummer: string;
+    /** Several buyers: each one's name, personnummer (formatted) and reduction. Shown instead of `personnummer` when more than one. */
+    buyers?: { name: string | null; personnummer: string; share: number; deduction: number }[];
     /** Property designation, or housing society and apartment. Empty for RUT. */
     property?: string;
     works: { label: string; hours: number }[];
@@ -423,16 +425,31 @@ export const buildInvoicePdf = (invoice: InvoicePdfInput): Buffer => {
       .map((work) => `${work.label}, ${formatQuantity(work.hours, locale)} ${sv ? "timmar" : "hours"}`)
       .join("; ");
     const buyer = invoice.customer.name?.trim() || "-";
+    const several = (rotRut.buyers?.length ?? 0) > 1;
+    // Several buyers: Skatteverket wants the invoice to show how much reduction each person gets.
+    const buyersText = several
+      ? (rotRut.buyers ?? [])
+          .map((row) =>
+            sv
+              ? `${row.name ?? "-"}, personnummer ${row.personnummer}, ${money(row.deduction)}`
+              : `${row.name ?? "-"}, personnummer ${row.personnummer}, ${money(row.deduction)}`
+          )
+          .join(sv ? " och " : " and ")
+      : "";
     infoLines.push(
-      sv
-        ? `${rotRut.type === "ROT" ? "Rotavdrag" : "Rutavdrag"} för ${buyer}, personnummer ${rotRut.personnummer}.${rotRut.property ? ` Bostad: ${rotRut.property}.` : ""}${works ? ` Utfört arbete: ${works}.` : ""}`
-        : `${rotRut.type} tax reduction for ${buyer}, personnummer ${rotRut.personnummer}.${rotRut.property ? ` Home: ${rotRut.property}.` : ""}${works ? ` Work done: ${works}.` : ""}`,
+      several
+        ? sv
+          ? `${rotRut.type === "ROT" ? "Rotavdraget" : "Rutavdraget"} delas mellan ${buyersText}.${rotRut.property ? ` Bostad: ${rotRut.property}.` : ""}${works ? ` Utfört arbete: ${works}.` : ""}`
+          : `The ${rotRut.type} tax reduction is shared between ${buyersText}.${rotRut.property ? ` Home: ${rotRut.property}.` : ""}${works ? ` Work done: ${works}.` : ""}`
+        : sv
+          ? `${rotRut.type === "ROT" ? "Rotavdrag" : "Rutavdrag"} för ${buyer}, personnummer ${rotRut.personnummer}.${rotRut.property ? ` Bostad: ${rotRut.property}.` : ""}${works ? ` Utfört arbete: ${works}.` : ""}`
+          : `${rotRut.type} tax reduction for ${buyer}, personnummer ${rotRut.personnummer}.${rotRut.property ? ` Home: ${rotRut.property}.` : ""}${works ? ` Work done: ${works}.` : ""}`,
       sv
         ? `Arbetskostnad ${money(rotRut.labourAmount)}, material ${money(rotRut.materialAmount)}, övriga kostnader ${money(rotRut.otherAmount)} (allt inkl. moms). Skattereduktionen beräknas bara på arbetskostnaden.`
         : `Labour ${money(rotRut.labourAmount)}, material ${money(rotRut.materialAmount)}, other costs ${money(rotRut.otherAmount)} (all incl. VAT). The tax reduction is calculated on the labour cost only.`,
       notApproved > 0
         ? sv
-          ? `Skatteverket har betalat ut ${money(skatteverketPart)} av de ${money(rotRut.deduction)} vi begärde för din räkning. Mellanskillnaden, ${money(notApproved)}, ska därför betalas av dig.`
+          ? `Skatteverket har betalat ut ${money(skatteverketPart)} av de ${money(rotRut.deduction)} vi begärde för ${several ? "er" : "din"} räkning. Mellanskillnaden, ${money(notApproved)}, ska därför betalas av ${several ? "er" : "dig"}.`
           : `Skatteverket has paid ${money(skatteverketPart)} of the ${money(rotRut.deduction)} we requested on your behalf. The difference, ${money(notApproved)}, is therefore yours to pay.`
         : sv
           ? `Du betalar ${money(round2(invoice.grossAmount - rotRut.deduction))}. Resten, ${money(rotRut.deduction)}, begär vi från Skatteverket som preliminär skattereduktion för din räkning. Betalningen ska göras elektroniskt, inte kontant. Om Skatteverket inte betalar ut hela beloppet, till exempel för att du redan har använt ditt utrymme för året, är du betalningsskyldig för mellanskillnaden.`

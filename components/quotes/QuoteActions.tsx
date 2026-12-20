@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import { useState } from "react";
 
 import { Dialog } from "@/components/invoices/Dialog";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type QuoteStatus } from "@/lib/invoices/quotes";
 import { type Locale } from "@/lib/i18n/locale";
 
@@ -35,6 +36,7 @@ const request = async (url: string, method: string, body?: unknown) => {
 
 export const QuoteActions = ({ locale, quote, variant }: QuoteActionsProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const sv = locale === "sv";
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -141,6 +143,20 @@ export const QuoteActions = ({ locale, quote, variant }: QuoteActionsProps) => {
             </Link>
           </span>
         )}
+        {pdfLink}
+        {variant === "row" && (
+          <Link className="textLink" href={`/quotes/${quote.id}`}>
+            {copy.open}
+          </Link>
+        )}
+      </div>
+    );
+  }
+
+  // Read-only: the PDF and the quote itself, nothing that changes it.
+  if (!canWrite) {
+    return (
+      <div className="row">
         {pdfLink}
         {variant === "row" && (
           <Link className="textLink" href={`/quotes/${quote.id}`}>

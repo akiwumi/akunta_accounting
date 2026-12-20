@@ -3,7 +3,7 @@ export const dynamic = "force-dynamic";
 import Link from "next/link";
 
 import { CustomerForm } from "@/components/customers/CustomerForm";
-import { ensureBusiness } from "@/lib/data/business";
+import { ensureBusiness, getBusinessAccess } from "@/lib/data/business";
 import { formatMoney } from "@/lib/data/format";
 import { prisma } from "@/lib/db";
 import { getRequestLocale } from "@/lib/i18n/locale";
@@ -19,6 +19,7 @@ export default async function CustomersPage(props: CustomersPageProps) {
   const sv = locale === "sv";
   const numberLocale = sv ? "sv-SE" : "en-GB";
   const business = await ensureBusiness();
+  const { canWrite } = await getBusinessAccess();
   const query = searchParams?.q?.trim() ?? "";
   const today = stockholmToday();
 
@@ -162,7 +163,7 @@ export default async function CustomersPage(props: CustomersPageProps) {
                     <th>{copy.invoices}</th>
                     <th>{copy.outstanding}</th>
                     <th>{copy.overdue}</th>
-                    <th>{copy.action}</th>
+                    {canWrite ? <th>{copy.action}</th> : null}
                   </tr>
                 </thead>
                 <tbody>
@@ -191,11 +192,13 @@ export default async function CustomersPage(props: CustomersPageProps) {
                             money(0)
                           )}
                         </td>
-                        <td>
-                          <Link className="button secondary" href={`/invoices?customer=${customer.id}#new-invoice`}>
-                            {copy.newInvoice}
-                          </Link>
-                        </td>
+                        {canWrite ? (
+                          <td>
+                            <Link className="button secondary" href={`/invoices?customer=${customer.id}#new-invoice`}>
+                              {copy.newInvoice}
+                            </Link>
+                          </td>
+                        ) : null}
                       </tr>
                     );
                   })}
@@ -209,10 +212,12 @@ export default async function CustomersPage(props: CustomersPageProps) {
         )}
       </article>
 
-      <article className="card" id="new-customer">
-        <h2>{copy.newCustomer}</h2>
-        <CustomerForm locale={locale} />
-      </article>
+      {canWrite ? (
+        <article className="card" id="new-customer">
+          <h2>{copy.newCustomer}</h2>
+          <CustomerForm locale={locale} />
+        </article>
+      ) : null}
     </section>
   );
 }

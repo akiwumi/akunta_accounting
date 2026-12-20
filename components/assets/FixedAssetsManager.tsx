@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type Asset = {
@@ -70,6 +72,7 @@ const EMPTY_FORM = {
 };
 
 export const FixedAssetsManager = ({ locale, initial }: FixedAssetsManagerProps) => {
+  const { canWrite } = useSessionInfo();
   const sv = locale === "sv";
   const copy = {
     title: sv ? "Inventarieregister (anläggningstillgångar)" : "Fixed Asset Register (Inventarieregister)",
@@ -194,14 +197,14 @@ export const FixedAssetsManager = ({ locale, initial }: FixedAssetsManagerProps)
     <div className="stack">
       <p className="note">{copy.ruleNote}</p>
 
-      {!showForm && (
+      {canWrite && !showForm && (
         <div className="row">
           <button type="button" onClick={startAdd}>{copy.addAsset}</button>
         </div>
       )}
 
-      {showForm && (
-        <form className="stack" onSubmit={submit} style={{ background: "var(--surface-raised, #f9f9f9)", padding: "1rem", borderRadius: 6 }}>
+      {canWrite && showForm && (
+        <form className="stack" onSubmit={submit} style={{ background: "rgba(255, 255, 255, 0.5)", padding: "1rem", borderRadius: 6 }}>
           <div className="row">
             <label className="stack" style={{ flex: 2 }}>
               {copy.description}
@@ -304,7 +307,7 @@ export const FixedAssetsManager = ({ locale, initial }: FixedAssetsManagerProps)
               <th style={{ padding: "0.5rem" }}>{copy.cost}</th>
               <th style={{ padding: "0.5rem" }}>{copy.method}</th>
               <th style={{ padding: "0.5rem" }}>{copy.nbv}</th>
-              <th style={{ padding: "0.5rem" }}></th>
+              {canWrite && <th style={{ padding: "0.5rem" }}></th>}
             </tr>
           </thead>
           <tbody>
@@ -316,11 +319,11 @@ export const FixedAssetsManager = ({ locale, initial }: FixedAssetsManagerProps)
                   <td style={{ padding: "0.5rem" }}>
                     {asset.description}
                     {isDisposed && (
-                      <span style={{ marginLeft: 6, fontSize: "0.75em", color: "#888" }}>
+                      <span style={{ marginLeft: 6, fontSize: "0.75em", color: "var(--ink-muted)" }}>
                         ({copy.disposed})
                       </span>
                     )}
-                    {asset.notes && <div style={{ fontSize: "0.75em", color: "#888" }}>{asset.notes}</div>}
+                    {asset.notes && <div style={{ fontSize: "0.75em", color: "var(--ink-muted)" }}>{asset.notes}</div>}
                   </td>
                   <td style={{ padding: "0.5rem" }}>{toDateString(asset.acquisitionDate)}</td>
                   <td style={{ padding: "0.5rem" }}>{formatSEK(asset.acquisitionCost)}</td>
@@ -328,6 +331,7 @@ export const FixedAssetsManager = ({ locale, initial }: FixedAssetsManagerProps)
                     {METHODS[asset.depreciationMethod as keyof typeof METHODS]?.[locale] ?? asset.depreciationMethod}
                   </td>
                   <td style={{ padding: "0.5rem" }}>{isDisposed ? "–" : formatSEK(nbv)}</td>
+                  {canWrite && (
                   <td style={{ padding: "0.5rem" }}>
                     <div className="row">
                       <button type="button" className="secondary" style={{ padding: "0.25rem 0.5rem", fontSize: "0.8em" }} onClick={() => startEdit(asset)} disabled={busy}>
@@ -338,6 +342,7 @@ export const FixedAssetsManager = ({ locale, initial }: FixedAssetsManagerProps)
                       </button>
                     </div>
                   </td>
+                  )}
                 </tr>
               );
             })}

@@ -4,17 +4,23 @@
  * number series, OCR reference and default due date always follow the same
  * rules.
  *
- * Creating an invoice posts nothing to the ledger (kontantmetoden: the
- * payment is what gets booked).
+ * Kontantmetoden: creating an invoice posts nothing; the payment is what
+ * gets booked. Fakturametoden: the invoice is booked on its invoice date in
+ * the same database transaction (lib/invoices/accrual.ts), and the invoice
+ * remembers that (ledgerMethod), so a later change of method never changes
+ * how it is settled.
  *
  * With rotRut set, the invoice carries a preliminary tax reduction: the
  * customer owes the total minus the reduction, and the reduction is later
- * requested from Skatteverket (lib/invoices/rotrut.ts). Throws RotRutError
- * when the business or the details do not allow it.
+ * requested from Skatteverket (lib/invoices/rotrut.ts). With several buyers
+ * the reduction is split by their shares, each stopping at what that buyer
+ * has left of the yearly cap. Throws RotRutError when the business or the
+ * details do not allow it.
  */
 
 import { type Prisma } from "@prisma/client";
 
+import { ACCRUAL_METHOD, bookInvoiceIssue, fxRateOn } from "@/lib/invoices/accrual";
 import { computeInvoiceItem, computeInvoiceTotals } from "@/lib/invoices/calculations";
 import { addDays } from "@/lib/invoices/dates";
 import { formatInvoiceNumber } from "@/lib/invoices/numbering";
@@ -28,8 +34,10 @@ import {
   RotRutError,
   type RotRutLine,
   type RotRutType,
+  rotRutCapLeft,
   validateRotRutBuyer
 } from "@/lib/invoices/rotrut";
+import { loadRotRutUsage } from "@/lib/invoices/rotrut-actions";
 import { type InvoiceItemInput } from "@/lib/invoices/types";
 
 type Db = Prisma.TransactionClient;
@@ -81,6 +89,8 @@ export type CreateInvoiceInput = {
   recurringInvoiceId?: string | null;
   /** The customer gets ROT or RUT. The lines say which of them are labour. */
   rotRut?: ({ type: RotRutType } & RotRutBuyerInput) | null;
+  /** Fakturametoden, another currency: the rate to SEK on the invoice date. Left out: fetched. */
+  fxRateToSek?: number | null;
 };
 
 const clean = (value: string | null | undefined) => value?.trim() || null;
@@ -140,7 +150,6 @@ export const createInvoiceRecord = async (db: Db, input: CreateInvoiceInput) => 
   if (input.rotRut) {
     if (!isRotRutType(input.rotRut.type)) throw new RotRutError("type");
     if (!business.fSkattRegistered) throw new RotRutError("no_f_skatt", 409);
-    if (business.bookkeepingMethod === "fakturametoden") throw new RotRutError("accrual", 409);
     if (currency !== "SEK") throw new RotRutError("currency");
     const lines: RotRutLine[] = keptInputs.map((item, index) => ({
       totalAmount: computed.items[index].totalAmount,
@@ -149,20 +158,57 @@ export const createInvoiceRecord = async (db: Db, input: CreateInvoiceInput) => 
       hours: item.rotRutHours ?? null
     }));
     assertRotRutLines(input.rotRut.type, lines);
-    const buyer = validateRotRutBuyer(input.rotRut.type, input.rotRut, {
-      year: input.issueDate.getUTCFullYear(),
-      performerId: business.personnummer
+    const type = input.rotRut.type;
+    const year = input.issueDate.getUTCFullYear();
+    const validated = validateRotRutBuyer(input.rotRut.type, input.rotRut, { year, performerId: business.personnummer });
+    // What each buyer has already been granted on this business's invoices this year counts against the cap.
+    const usage = await loadRotRutUsage(db, {
+      businessId: input.businessId,
+      year,
+      personnummer: validated.buyers.map((buyer) => buyer.personnummer)
     });
-    const reduction = computeRotRut({ type: input.rotRut.type, date: input.issueDate, lines });
-    if (reduction.deduction <= 0) throw new RotRutError("no_labour");
-    rotRut = { type: input.rotRut.type, deduction: reduction.deduction, details: { ...buyer, rate: reduction.rate } };
+    const reduction = computeRotRut({
+      type: input.rotRut.type,
+      date: input.issueDate,
+      lines,
+      buyers: validated.buyers.map((buyer) => {
+        const used = usage.get(buyer.personnummer) ?? { rot: 0, rut: 0 };
+        return {
+          share: buyer.share,
+          capLeft: rotRutCapLeft({
+            type,
+            date: input.issueDate,
+            usedRot: used.rot,
+            usedRut: used.rut,
+            allowanceLeft: buyer.allowanceLeft
+          })
+        };
+      })
+    });
+    if (reduction.labourAmount <= 0) throw new RotRutError("no_labour");
+    if (reduction.deduction <= 0) throw new RotRutError("buyer_no_allowance");
+    const details: RotRutDetails = {
+      ...validated,
+      buyers: validated.buyers.map((buyer, index) => ({
+        personnummer: buyer.personnummer,
+        ...(buyer.name ? { name: buyer.name } : {}),
+        share: buyer.share,
+        deduction: reduction.buyers[index].deduction
+      })),
+      rate: reduction.rate
+    };
+    rotRut = { type: input.rotRut.type, deduction: reduction.deduction, details };
   }
+
+  // Fakturametoden: booked now, at the rate of the invoice date when in another currency.
+  const accrual = business.bookkeepingMethod === ACCRUAL_METHOD;
+  const fxRateToSek = accrual ? await fxRateOn(currency, input.issueDate, input.fxRateToSek) : null;
 
   const termsDays = Math.max(0, Math.trunc(input.paymentTermsDays ?? business.defaultPaymentTermsDays ?? 30));
   const dueDate = input.dueDate ?? addDays(input.issueDate, termsDays);
   const sender = input.sender ?? {};
 
-  return db.invoice.create({
+  const invoice = await db.invoice.create({
     data: {
       businessId: input.businessId,
       customerId: input.customerId ?? null,
@@ -199,6 +245,8 @@ export const createInvoiceRecord = async (db: Db, input: CreateInvoiceInput) => 
       rotRutType: rotRut?.type ?? null,
       rotRutDeduction: rotRut?.deduction ?? null,
       rotRutDetailsJson: rotRut ? JSON.stringify(rotRut.details) : null,
+      ledgerMethod: accrual ? ACCRUAL_METHOD : null,
+      fxRateToSek,
       items: {
         create: computed.items.map((item, index) => ({
           sortOrder: index,
@@ -222,6 +270,9 @@ export const createInvoiceRecord = async (db: Db, input: CreateInvoiceInput) => 
     },
     include: { items: { orderBy: { sortOrder: "asc" } } }
   });
+
+  if (accrual) await bookInvoiceIssue(db, { invoice, locale: business.locale, fxRateToSek });
+  return invoice;
 };
 
 export const joinAddress = (parts: (string | null | undefined)[]) =>

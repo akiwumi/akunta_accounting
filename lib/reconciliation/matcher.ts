@@ -1,125 +1,264 @@
 /**
- * Reconciliation matching engine.
+ * Reconciliation matching engine. Pure: the caller loads the candidates.
  *
- * Matches BankStatementLines against unreconciled Transactions using:
- *  1. Exact amount + date match (high confidence)
- *  2. Exact amount, date within ±3 days (medium confidence)
- *  3. Amount within 0.5%, same week (low confidence)
+ * A bank line can be settled by
+ *   - an entry already booked on account 1930 (same amount, near in time),
+ *   - an unpaid invoice (money in, matched on OCR or invoice number, amount,
+ *     customer name), which then registers the payment,
+ *   - a receipt that has not been booked yet (money out, matched on amount,
+ *     date and shop name), which is then booked on the bank date.
  *
- * Returns ranked suggestions per bank line. The user confirms or rejects each.
+ * Every candidate is scored on amount, reference, date and text. Each
+ * candidate is offered as the first suggestion for at most one line, so two
+ * identical card payments do not both point at the same entry.
  */
 
 import { round2 } from "@/lib/accounting/math";
+import { extractReferences, normalizeReference, textSimilarity } from "@/lib/reconciliation/text";
 
-export type BankLine = {
+export type MatchLine = {
   id: string;
-  txnDate: Date;
+  date: Date;
+  amount: number;
   description: string;
-  amount: number; // positive = credit to account, negative = debit
+  counterparty: string | null;
+  reference: string | null;
+};
+
+export type TransactionCandidate = {
+  kind: "transaction";
+  id: string;
+  date: Date;
+  /** Effect on account 1930: debit minus credit. Positive is money in. */
+  bankAmount: number;
+  description: string;
+  reference: string | null;
+  verificationNumber: number;
+};
+
+export type InvoiceCandidate = {
+  kind: "invoice";
+  id: string;
+  invoiceNumber: string;
+  ocrReference: string | null;
+  customerName: string;
+  issueDate: Date;
+  dueDate: Date | null;
+  /** What the customer has left to pay. */
+  remaining: number;
   currency: string;
 };
 
-export type LedgerTransaction = {
+export type ReceiptCandidate = {
+  kind: "receipt";
   id: string;
-  txnDate: Date;
-  description: string;
-  grossAmount: number;
-  direction: string; // "INCOME" | "EXPENSE"
-  source: string;
+  date: Date | null;
+  /** Amount in SEK as far as it is known. */
+  amount: number;
+  /** True when the receipt is in another currency, so the SEK amount is approximate. */
+  foreign: boolean;
+  vendor: string | null;
+  label: string;
+  receiptNumber: string | null;
 };
+
+export type Candidate = TransactionCandidate | InvoiceCandidate | ReceiptCandidate;
+
+export type Confidence = "high" | "medium" | "low";
 
 export type MatchSuggestion = {
-  bankLineId: string;
-  transactionId: string;
-  confidence: "high" | "medium" | "low";
+  lineId: string;
+  kind: Candidate["kind"];
+  candidateId: string;
   score: number;
-  reason: string;
+  confidence: Confidence;
+  /** Short machine-readable reasons; the page turns them into words. */
+  reasons: MatchReason[];
+  /** For an invoice paid in part: what the payment leaves to pay. */
+  leavesToPay?: number;
 };
 
-const daysDiff = (a: Date, b: Date) =>
-  Math.abs((a.getTime() - b.getTime()) / (1000 * 60 * 60 * 24));
+export type MatchReason =
+  | "amount_exact"
+  | "amount_close"
+  | "amount_part"
+  | "reference"
+  | "same_day"
+  | "near_date"
+  | "text"
+  | "due_date";
 
-const signedAmount = (txn: LedgerTransaction): number =>
-  txn.direction === "INCOME" ? txn.grossAmount : -txn.grossAmount;
+const DAY = 24 * 60 * 60 * 1000;
+const daysBetween = (a: Date, b: Date) => Math.round(Math.abs(a.getTime() - b.getTime()) / DAY);
+const sameAmount = (a: number, b: number) => Math.round(a * 100) === Math.round(b * 100);
 
-const amountClose = (a: number, b: number, tolerancePct = 0.005): boolean => {
-  if (a === 0 && b === 0) return true;
-  const avg = (Math.abs(a) + Math.abs(b)) / 2;
-  return Math.abs(a - b) / avg <= tolerancePct;
-};
+const lineReferences = (line: MatchLine) =>
+  new Set([...normalizeReference(line.reference), ...extractReferences(line.description, line.reference)]);
 
-export const generateSuggestions = (
-  bankLines: BankLine[],
-  transactions: LedgerTransaction[],
-  alreadyMatchedTxnIds: Set<string>
-): MatchSuggestion[] => {
-  const suggestions: MatchSuggestion[] = [];
+const referenceHit = (refs: Set<string>, ...values: Array<string | null | undefined>) =>
+  values.some((value) => normalizeReference(value).some((ref) => refs.has(ref)));
 
-  for (const line of bankLines) {
-    const lineAmount = round2(line.amount);
+/** How many days apart a booked entry may be and still be suggested. */
+export const TRANSACTION_WINDOW_DAYS = 10;
 
-    for (const txn of transactions) {
-      if (alreadyMatchedTxnIds.has(txn.id)) continue;
+const confidenceFor = (score: number): Confidence => (score >= 85 ? "high" : score >= 65 ? "medium" : "low");
 
-      const txnAmount = round2(signedAmount(txn));
-      const days = daysDiff(line.txnDate, txn.txnDate);
+export const MIN_SCORE = 50;
 
-      // Exact amount + same day
-      if (txnAmount === lineAmount && days === 0) {
-        suggestions.push({
-          bankLineId: line.id,
-          transactionId: txn.id,
-          confidence: "high",
-          score: 100,
-          reason: "Exact amount and date match"
-        });
-        continue;
-      }
-
-      // Exact amount, close date (±3 days)
-      if (txnAmount === lineAmount && days <= 3) {
-        suggestions.push({
-          bankLineId: line.id,
-          transactionId: txn.id,
-          confidence: "medium",
-          score: 80 - days * 5,
-          reason: `Exact amount, date offset ${days} day(s)`
-        });
-        continue;
-      }
-
-      // Close amount (±0.5%), within a week
-      if (amountClose(txnAmount, lineAmount) && days <= 7) {
-        suggestions.push({
-          bankLineId: line.id,
-          transactionId: txn.id,
-          confidence: "low",
-          score: 50 - days * 3,
-          reason: `Near-matching amount (within 0.5%), date offset ${days} day(s)`
-        });
-      }
-    }
+export const scoreTransaction = (line: MatchLine, txn: TransactionCandidate): MatchSuggestion | null => {
+  if (!sameAmount(line.amount, txn.bankAmount)) return null;
+  const days = daysBetween(line.date, txn.date);
+  const refs = lineReferences(line);
+  const hasRef = referenceHit(refs, txn.reference);
+  if (days > TRANSACTION_WINDOW_DAYS && !hasRef) return null;
+  if (days > 45) return null;
+  const reasons: MatchReason[] = ["amount_exact"];
+  let score = 55;
+  if (days === 0) {
+    score += 25;
+    reasons.push("same_day");
+  } else if (days <= 3) {
+    score += 20 - days * 2;
+    reasons.push("near_date");
+  } else if (days <= TRANSACTION_WINDOW_DAYS) {
+    score += 8 - Math.floor(days / 2);
+    reasons.push("near_date");
   }
-
-  // Sort by bankLineId then descending score
-  suggestions.sort((a, b) => {
-    if (a.bankLineId !== b.bankLineId) return a.bankLineId.localeCompare(b.bankLineId);
-    return b.score - a.score;
-  });
-
-  return suggestions;
+  if (hasRef) {
+    score += 20;
+    reasons.push("reference");
+  }
+  const similarity = Math.max(textSimilarity(line.description, txn.description), textSimilarity(line.counterparty, txn.description));
+  if (similarity > 0) {
+    score += Math.round(similarity * 15);
+    if (similarity >= 0.5) reasons.push("text");
+  }
+  score = Math.min(100, score);
+  return { lineId: line.id, kind: "transaction", candidateId: txn.id, score, confidence: confidenceFor(score), reasons };
 };
+
+export const scoreInvoice = (line: MatchLine, invoice: InvoiceCandidate): MatchSuggestion | null => {
+  if (line.amount <= 0 || invoice.remaining <= 0) return null;
+  const refs = lineReferences(line);
+  const hasRef = referenceHit(refs, invoice.ocrReference, invoice.invoiceNumber);
+  const exact = sameAmount(line.amount, invoice.remaining);
+  const part = !exact && line.amount < invoice.remaining;
+  if (!exact && !(part && hasRef)) return null;
+  // Money cannot pay an invoice before it was issued (allow a day for time zones).
+  if (line.date.getTime() < invoice.issueDate.getTime() - DAY) return null;
+
+  const reasons: MatchReason[] = [exact ? "amount_exact" : "amount_part"];
+  let score = exact ? 45 : 30;
+  if (hasRef) {
+    score += 45;
+    reasons.push("reference");
+  }
+  const similarity = Math.max(textSimilarity(line.description, invoice.customerName), textSimilarity(line.counterparty, invoice.customerName));
+  if (similarity > 0) {
+    score += Math.round(similarity * 20);
+    if (similarity >= 0.5) reasons.push("text");
+  }
+  if (invoice.dueDate && daysBetween(line.date, invoice.dueDate) <= 10) {
+    score += 10;
+    reasons.push("due_date");
+  } else if (daysBetween(line.date, invoice.issueDate) > 120) {
+    score -= 15;
+  }
+  score = Math.min(100, score);
+  return {
+    lineId: line.id,
+    kind: "invoice",
+    candidateId: invoice.id,
+    score,
+    confidence: confidenceFor(score),
+    reasons,
+    ...(part ? { leavesToPay: round2(invoice.remaining - line.amount) } : {})
+  };
+};
+
+export const scoreReceipt = (line: MatchLine, receipt: ReceiptCandidate): MatchSuggestion | null => {
+  if (line.amount >= 0 || receipt.amount <= 0) return null;
+  const paid = Math.abs(line.amount);
+  const exact = sameAmount(paid, receipt.amount);
+  const close = !exact && receipt.foreign && Math.abs(paid - receipt.amount) / receipt.amount <= 0.04;
+  if (!exact && !close) return null;
+  const days = receipt.date ? daysBetween(line.date, receipt.date) : null;
+  if (days !== null && days > 30) return null;
+
+  const reasons: MatchReason[] = [exact ? "amount_exact" : "amount_close"];
+  let score = exact ? 50 : 35;
+  if (days === 0) {
+    score += 20;
+    reasons.push("same_day");
+  } else if (days !== null && days <= 5) {
+    score += 15 - days * 2;
+    reasons.push("near_date");
+  } else if (days !== null && days <= 30) {
+    score += 2;
+  }
+  const similarity = Math.max(
+    textSimilarity(line.description, receipt.vendor ?? receipt.label),
+    textSimilarity(line.counterparty, receipt.vendor ?? receipt.label)
+  );
+  if (similarity > 0) {
+    score += Math.round(similarity * 25);
+    if (similarity >= 0.5) reasons.push("text");
+  }
+  if (referenceHit(lineReferences(line), receipt.receiptNumber)) {
+    score += 10;
+    reasons.push("reference");
+  }
+  score = Math.min(100, score);
+  return { lineId: line.id, kind: "receipt", candidateId: receipt.id, score, confidence: confidenceFor(score), reasons };
+};
+
+export const scoreCandidate = (line: MatchLine, candidate: Candidate): MatchSuggestion | null => {
+  if (candidate.kind === "transaction") return scoreTransaction(line, candidate);
+  if (candidate.kind === "invoice") return scoreInvoice(line, candidate);
+  return scoreReceipt(line, candidate);
+};
+
+const candidateKey = (s: Pick<MatchSuggestion, "kind" | "candidateId">) => `${s.kind}:${s.candidateId}`;
 
 /**
- * Return the top suggestion per bank line (best score).
+ * Suggestions for every line, best first, at most `perLine` each.
+ *
+ * Greedy assignment: the strongest pair in the whole set is settled first, so
+ * a candidate is suggested for at most one line. An invoice may be part-paid
+ * by several lines, so it is not reserved.
  */
-export const topSuggestionPerLine = (suggestions: MatchSuggestion[]): MatchSuggestion[] => {
-  const seen = new Map<string, MatchSuggestion>();
-  for (const s of suggestions) {
-    const existing = seen.get(s.bankLineId);
-    if (!existing || s.score > existing.score) {
-      seen.set(s.bankLineId, s);
+export const suggestMatches = (
+  lines: MatchLine[],
+  candidates: Candidate[],
+  perLine = 3
+): Map<string, MatchSuggestion[]> => {
+  const all: MatchSuggestion[] = [];
+  for (const line of lines) {
+    for (const candidate of candidates) {
+      const suggestion = scoreCandidate(line, candidate);
+      if (suggestion && suggestion.score >= MIN_SCORE) all.push(suggestion);
     }
   }
-  return Array.from(seen.values());
+  all.sort((a, b) => b.score - a.score || a.lineId.localeCompare(b.lineId));
+
+  const topFor = new Map<string, MatchSuggestion>();
+  const reserved = new Set<string>();
+  for (const suggestion of all) {
+    if (topFor.has(suggestion.lineId)) continue;
+    const key = candidateKey(suggestion);
+    if (suggestion.kind !== "invoice" && reserved.has(key)) continue;
+    topFor.set(suggestion.lineId, suggestion);
+    reserved.add(key);
+  }
+
+  const result = new Map<string, MatchSuggestion[]>();
+  for (const line of lines) {
+    const top = topFor.get(line.id);
+    const rest = all.filter(
+      (s) => s.lineId === line.id && (!top || candidateKey(s) !== candidateKey(top)) && (s.kind === "invoice" || !reserved.has(candidateKey(s)))
+    );
+    const list = [...(top ? [top] : []), ...rest].slice(0, perLine);
+    result.set(line.id, list);
+  }
+  return result;
 };

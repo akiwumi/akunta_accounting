@@ -182,6 +182,9 @@ test("a cancelled payment no longer counts, and legacy paid invoices count in fu
     // ROT/RUT: Skatteverket's part of the invoice. Always 0 on an ordinary invoice.
     skatteverketAmount: 0,
     skatteverketReceived: 0,
+    // Fakturametoden only: written off as a bad debt, and paid beyond what is owed.
+    writtenOffAmount: 0,
+    overpaidAmount: 0,
     remainingAmount: 750,
     pendingRefund: 0
   });

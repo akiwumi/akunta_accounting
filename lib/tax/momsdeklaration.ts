@@ -12,8 +12,9 @@
  * File format (eSKDUpload version 6.0), read 2026-11-15:
  * https://www.skatteverket.se/foretag/moms/deklareramoms/skapaochskickainmomsdeklarationviafil.4.2fb39afe18dabf1e4d223cc.html
  *
- * How the figures are derived. Output VAT is posted to account 2610 whatever
- * the rate, so the split over boxes 10, 11 and 12 comes from each
+ * How the figures are derived. Output VAT is posted to 2610, 2620 or 2630 by
+ * rate, and older entries carry every rate on 2610, so the split over boxes
+ * 10, 11 and 12 comes from each
  * Transaction's direction, vatRate, netAmount and vatAmount. A correcting
  * entry has the same direction and negative amounts, so summing every entry
  * in the period nets a cancelled pair to zero. Nothing is filtered on sign.

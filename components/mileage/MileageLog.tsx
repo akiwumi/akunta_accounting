@@ -1,6 +1,8 @@
 "use client";
 
 import { useState } from "react";
+
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type MileageEntry = {
@@ -36,6 +38,7 @@ const EMPTY_FORM = {
 };
 
 export const MileageLog = ({ locale, initial, currentYear }: MileageLogProps) => {
+  const { canWrite } = useSessionInfo();
   const sv = locale === "sv";
   const copy = {
     title: sv ? "Körjournal (milersättning)" : "Mileage Log (Körjournal)",
@@ -140,14 +143,14 @@ export const MileageLog = ({ locale, initial, currentYear }: MileageLogProps) =>
         </article>
       </div>
 
-      {!showForm && (
+      {canWrite && !showForm && (
         <div className="row">
           <button type="button" onClick={startAdd}>{copy.addEntry}</button>
         </div>
       )}
 
-      {showForm && (
-        <form className="stack" onSubmit={submit} style={{ background: "var(--surface-raised, #f9f9f9)", padding: "1rem", borderRadius: 6 }}>
+      {canWrite && showForm && (
+        <form className="stack" onSubmit={submit} style={{ background: "rgba(255, 255, 255, 0.5)", padding: "1rem", borderRadius: 6 }}>
           <div className="row">
             <label className="stack">
               {copy.tripDate}
@@ -231,7 +234,7 @@ export const MileageLog = ({ locale, initial, currentYear }: MileageLogProps) =>
               <th style={{ padding: "0.5rem" }}>{copy.purpose}</th>
               <th style={{ padding: "0.5rem", textAlign: "right" }}>{copy.kilometers}</th>
               <th style={{ padding: "0.5rem", textAlign: "right" }}>{copy.deduction}</th>
-              <th style={{ padding: "0.5rem" }}></th>
+              {canWrite && <th style={{ padding: "0.5rem" }}></th>}
             </tr>
           </thead>
           <tbody>
@@ -241,21 +244,23 @@ export const MileageLog = ({ locale, initial, currentYear }: MileageLogProps) =>
                 <td style={{ padding: "0.5rem" }}>{entry.destination}</td>
                 <td style={{ padding: "0.5rem" }}>
                   {entry.purpose}
-                  {entry.notes && <div style={{ fontSize: "0.75em", color: "#888" }}>{entry.notes}</div>}
+                  {entry.notes && <div style={{ fontSize: "0.75em", color: "var(--ink-muted)" }}>{entry.notes}</div>}
                 </td>
                 <td style={{ padding: "0.5rem", textAlign: "right" }}>{entry.kilometers} km</td>
                 <td style={{ padding: "0.5rem", textAlign: "right" }}>{formatSEK(entry.deductionAmount)}</td>
-                <td style={{ padding: "0.5rem" }}>
-                  <button
-                    type="button"
-                    className="secondary"
-                    style={{ padding: "0.25rem 0.5rem", fontSize: "0.8em" }}
-                    onClick={() => deleteEntry(entry.id)}
-                    disabled={busy}
-                  >
-                    {copy.delete}
-                  </button>
-                </td>
+                {canWrite && (
+                  <td style={{ padding: "0.5rem" }}>
+                    <button
+                      type="button"
+                      className="secondary"
+                      style={{ padding: "0.25rem 0.5rem", fontSize: "0.8em" }}
+                      onClick={() => deleteEntry(entry.id)}
+                      disabled={busy}
+                    >
+                      {copy.delete}
+                    </button>
+                  </td>
+                )}
               </tr>
             ))}
           </tbody>
@@ -264,7 +269,7 @@ export const MileageLog = ({ locale, initial, currentYear }: MileageLogProps) =>
               <td colSpan={3} style={{ padding: "0.5rem" }}>{copy.total}</td>
               <td style={{ padding: "0.5rem", textAlign: "right" }}>{Math.round(totalKm * 10) / 10} km</td>
               <td style={{ padding: "0.5rem", textAlign: "right" }}>{formatSEK(Math.round(totalDeduction * 100) / 100)}</td>
-              <td />
+              {canWrite && <td />}
             </tr>
           </tfoot>
         </table>

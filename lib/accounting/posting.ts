@@ -58,6 +58,21 @@ const rebalanceLines = (lines: DraftLine[]) => {
   return lines;
 };
 
+/**
+ * BAS output VAT account for a rate: 2610 (25 %), 2620 (12 %), 2630 (6 %).
+ * The VAT return classifies by rate whichever output account is used, but the
+ * ledger and the VAT settlement need each rate on its own account.
+ */
+const outputVatCode = (rate: number) => {
+  const normalized = rate > 1 ? rate / 100 : rate;
+  if (Math.abs(normalized - 0.12) < 0.005) return "2620";
+  if (Math.abs(normalized - 0.06) < 0.005) return "2630";
+  return "2610";
+};
+
+/** Older charts may lack 2620 or 2630: they then keep all output VAT on 2610, as before. */
+const outputVatAccount = <T>(lookup: Map<string, T>, rate: number): T => lookup.get(outputVatCode(rate)) ?? lookup.get("2610")!;
+
 export const createCashMethodTransaction = async (input: CreateCashTransactionInput) => {
   // Checked here as well as in the dispatcher: several routes call this directly.
   await assertDateNotLocked(prisma, input.businessId, input.txnDate);
@@ -74,7 +89,7 @@ export const createCashMethodTransaction = async (input: CreateCashTransactionIn
   const accounts = await prisma.account.findMany({
     where: {
       businessId: input.businessId,
-      code: { in: requiredCodes }
+      code: { in: [...requiredCodes, "2620", "2630"] }
     }
   });
 
@@ -157,7 +172,7 @@ export const createCashMethodTransaction = async (input: CreateCashTransactionIn
     });
     if (vat > 0) {
       lines.push({
-        accountId: lookup.get("2610")!.id,
+        accountId: outputVatAccount(lookup, vatRate).id,
         debit: 0,
         credit: vat
       });
@@ -228,7 +243,7 @@ export const createCashMethodTransaction = async (input: CreateCashTransactionIn
  * Money paid back to a customer (the refund behind a credit note).
  *
  * Booked as negative sales, not as a purchase: debit the income account and
- * output VAT (2610), credit the bank. The entry keeps direction INCOME with
+ * output VAT (2610, 2620 or 2630 by rate), credit the bank. The entry keeps direction INCOME with
  * negative amounts, so the VAT return lowers box 05 and the output VAT boxes
  * instead of inflating input VAT in box 48.
  */
@@ -251,7 +266,7 @@ export const createSalesRefundTransaction = async (input: {
   const incomeAccountCode = input.incomeAccountCode ?? "3001";
   const codes = [bankAccountCode, incomeAccountCode, "2610"];
   const accounts = await prisma.account.findMany({
-    where: { businessId: input.businessId, code: { in: codes } }
+    where: { businessId: input.businessId, code: { in: [...codes, "2620", "2630"] } }
   });
   const lookup = new Map(accounts.map((account) => [account.code, account]));
   for (const code of codes) {
@@ -294,7 +309,7 @@ export const createSalesRefundTransaction = async (input: {
       lines: {
         create: [
           { accountId: lookup.get(incomeAccountCode)!.id, debit: net, credit: 0 },
-          ...(vat > 0 ? [{ accountId: lookup.get("2610")!.id, debit: vat, credit: 0 }] : []),
+          ...(vat > 0 ? [{ accountId: outputVatAccount(lookup, vatRate).id, debit: vat, credit: 0 }] : []),
           { accountId: lookup.get(bankAccountCode)!.id, debit: 0, credit: gross, note: "counterparty_bank" }
         ]
       }

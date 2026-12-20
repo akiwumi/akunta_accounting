@@ -1,62 +1,99 @@
 import { NextResponse } from "next/server";
+import type Stripe from "stripe";
 import { z } from "zod";
 
 import { authErrorResponse, requireOwner } from "@/lib/auth/context";
+import { billingLocale } from "@/lib/billing/locale";
+import { billingCopy } from "@/lib/billing/messages";
+import { implicitTrialEnd } from "@/lib/billing/plans";
+import { appUrl, getOrCreateStripeCustomer, getStripe, priceIdFor, taxSetup } from "@/lib/billing/stripe";
 import { requireBusiness } from "@/lib/data/business";
-import { stripe, getOrCreateStripeCustomer, PLANS, type PlanKey } from "@/lib/billing/stripe";
 import { prisma } from "@/lib/db";
 
+// Return URLs are fixed on the server: taking them from the request body
+// would let anyone build a checkout link that sends the owner elsewhere.
 const checkoutSchema = z.object({
-  plan: z.enum(["starter", "pro"]),
-  successUrl: z.string().url().optional(),
-  cancelUrl: z.string().url().optional()
+  interval: z.enum(["month", "year"])
 });
 
 export const dynamic = "force-dynamic";
 
+const LIVE = new Set(["trialing", "active", "past_due"]);
+// Stripe Checkout needs a trial end at least 48 hours away.
+const MIN_TRIAL_MS = 48 * 60 * 60 * 1000;
+
 export async function POST(request: Request) {
+  const locale = await billingLocale();
+  const copy = billingCopy(locale);
   try {
     const { businessId, userId } = await requireOwner();
-    const business = await requireBusiness(businessId);
 
-    const body = await request.json();
-    const parsed = checkoutSchema.safeParse(body);
-    if (!parsed.success) return NextResponse.json({ error: parsed.error.issues[0]?.message }, { status: 422 });
+    const parsed = checkoutSchema.safeParse(await request.json().catch(() => null));
+    if (!parsed.success) return NextResponse.json({ error: copy.errors.badRequest }, { status: 422 });
+    const { interval } = parsed.data;
 
-    const { plan, successUrl, cancelUrl } = parsed.data;
-    const planConfig = PLANS[plan as PlanKey];
-    if (!planConfig.priceId) {
-      return NextResponse.json({ error: `Stripe price not configured for plan: ${plan}` }, { status: 503 });
+    const stripe = getStripe();
+    const priceId = priceIdFor(interval);
+    if (!stripe || !priceId) {
+      return NextResponse.json({ error: copy.errors.notConfigured, code: "not_configured" }, { status: 503 });
     }
 
-    const user = await prisma.user.findUnique({
-      where: { id: userId },
-      select: { email: true }
-    });
-    if (!user) return NextResponse.json({ error: "User not found." }, { status: 404 });
+    const [business, user, existing] = await Promise.all([
+      requireBusiness(businessId),
+      prisma.user.findUnique({ where: { id: userId }, select: { email: true } }),
+      prisma.subscription.findUnique({ where: { businessId } })
+    ]);
+    if (!user) return NextResponse.json({ error: copy.errors.generic }, { status: 404 });
 
-    const customerId = await getOrCreateStripeCustomer(businessId, business.name, user.email);
+    // Changing plan on a running subscription goes through the portal, which
+    // prorates. A second checkout would charge twice.
+    if (existing?.stripeSubscriptionId && LIVE.has(existing.status)) {
+      return NextResponse.json({ error: copy.errors.alreadySubscribed, code: "has_subscription" }, { status: 409 });
+    }
 
-    const appUrl = process.env.NEXT_PUBLIC_APP_URL ?? "http://localhost:3000";
+    const customerId = await getOrCreateStripeCustomer(stripe, businessId, business.name, user.email);
+
+    // The 7-day trial starts when the business is created, without a card.
+    // Subscribing during it keeps the days that are left. Nobody gets a
+    // second trial, and nobody is charged before their trial is over.
+    const trialEnd = implicitTrialEnd(business.createdAt);
+    const neverSubscribed = !existing?.stripeSubscriptionId;
+    const keepTrial = neverSubscribed && trialEnd.getTime() - Date.now() >= MIN_TRIAL_MS;
+
+    const tax = taxSetup();
+    type LineItem = NonNullable<NonNullable<Parameters<Stripe["checkout"]["sessions"]["create"]>[0]>["line_items"]>[number];
+    const lineItem: LineItem = { price: priceId, quantity: 1 };
+    if (tax.taxRateId) lineItem.tax_rates = [tax.taxRateId];
+
+    const base = appUrl();
     const session = await stripe.checkout.sessions.create({
       customer: customerId,
+      client_reference_id: businessId,
       mode: "subscription",
-      line_items: [{ price: planConfig.priceId, quantity: 1 }],
-      success_url: successUrl ?? `${appUrl}/settings/billing?success=1`,
-      cancel_url: cancelUrl ?? `${appUrl}/settings/billing?cancelled=1`,
-      metadata: { businessId, plan },
+      locale: locale === "sv" ? "sv" : "en",
+      line_items: [lineItem],
+      success_url: `${base}/billing?checkout=success`,
+      cancel_url: `${base}/billing?checkout=cancelled`,
+      metadata: { businessId, plan: "akunta", interval },
       subscription_data: {
-        metadata: { businessId, plan },
-        trial_period_days: 7
+        metadata: { businessId, plan: "akunta" },
+        ...(keepTrial ? { trial_end: Math.floor(trialEnd.getTime() / 1000) } : {}),
+        ...(tax.taxRateId ? { default_tax_rates: [tax.taxRateId] } : {})
       },
+      ...(tax.automatic ? { automatic_tax: { enabled: true } } : {}),
+      // Moms on Akunta's invoice needs the buyer's address, and a business
+      // may want its VAT number on it.
+      billing_address_collection: "required",
+      customer_update: { address: "auto", name: "auto" },
+      tax_id_collection: { enabled: true },
       allow_promotion_codes: true
     });
 
     return NextResponse.json({ url: session.url }, { status: 201 });
   } catch (error) {
-    // Billing belongs to the owner: 401/403 instead of a generic 500.
-    const denied = authErrorResponse(error);
+    const denied = authErrorResponse(error, locale);
     if (denied) return denied;
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Error" }, { status: 500 });
+    console.error("[billing] checkout failed:", error);
+    return NextResponse.json({ error: copy.errors.generic }, { status: 500 });
   }
 }

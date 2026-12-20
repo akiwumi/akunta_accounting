@@ -4,6 +4,8 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type ManualReceiptResponse = {
@@ -33,6 +35,7 @@ export const ManualReceiptForm = ({
   activeMonth?: number | null;
 }) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const copy =
     locale === "sv"
       ? {
@@ -169,6 +172,8 @@ export const ManualReceiptForm = ({
       setSubmitting(false);
     }
   };
+
+  if (!canWrite) return <ReadOnlyNote locale={locale} />;
 
   return (
     <form className="stack" onSubmit={onSubmit}>

@@ -1,760 +1,377 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useRouter } from "next/navigation";
+import { useState } from "react";
 
+import { useSessionInfo } from "@/components/layout/SessionContext";
+import { ExpenseClaims, type ExpenseRow } from "@/components/salaries/ExpenseClaims";
+import { EmployeeForm, employeeFormFrom, employeePayload, type EmployeeFormValue } from "@/components/salaries/EmployeeForm";
+import { SalaryEntryActions } from "@/components/salaries/SalaryEntryActions";
+import { SalaryItemsForm, salaryItemsFromEntry, salaryItemsPayload, type SalaryItemsValue } from "@/components/salaries/SalaryItemsForm";
 import { formatMoney } from "@/lib/data/format";
 import { type Locale } from "@/lib/i18n/locale";
+import { CONTRIBUTION_HELP, TAX_MODE_HELP } from "@/lib/payroll/explain";
 
-type SalaryEntry = {
+export type DetailEntry = {
   id: string;
   payrollDate: string;
   periodFrom: string | null;
   periodTo: string | null;
   grossSalary: number;
-  bonusAmount: number;
+  hours: number | null;
+  hourlyRate: number | null;
   overtimeAmount: number;
+  bonusAmount: number;
   benefitsAmount: number;
+  taxableMileageAmount: number;
+  taxableTravelAmount: number;
+  taxFreeMileageAmount: number;
+  taxFreeTravelAmount: number;
   taxableGross: number;
-  preliminaryTaxRate: number;
   preliminaryTaxAmount: number;
-  employerContributionRate: number;
   employerContributionAmount: number;
-  pensionRate: number;
-  pensionAmount: number;
+  contributionCategory: string | null;
   netSalary: number;
   status: string;
-  approvedAt: string | null;
-  paidAt: string | null;
-  paymentReference: string | null;
   notes: string | null;
   transactionId: string | null;
-  createdAt: string;
 };
 
-type ExpenseEntry = {
-  id: string;
-  expenseDate: string;
-  category: string;
-  description: string;
-  grossAmount: number;
-  vatAmount: number;
-  netAmount: number;
-  currency: string;
-  status: string;
-  approvedAt: string | null;
-  paidAt: string | null;
-  receiptReference: string | null;
-  paymentReference: string | null;
-  notes: string | null;
-  transactionId: string | null;
-  createdAt: string;
-};
+export type DetailExpense = ExpenseRow;
 
-type EmployeePayload = {
+export type DetailEmployee = {
   id: string;
-  employeeNumber: string | null;
-  firstName: string;
-  lastName: string;
   fullName: string;
+  personalNumber: string;
   email: string | null;
   phone: string | null;
-  personalNumber: string;
-  addressLine1: string | null;
-  addressLine2: string | null;
-  postalCode: string | null;
-  city: string | null;
-  country: string;
+  salaryType: string;
+  monthlySalary: number | null;
+  hourlyRate: number | null;
+  taxMode: string;
   taxTable: string | null;
-  preliminaryTaxRate: number;
-  employerContributionRate: number;
+  taxColumn: number | null;
+  taxAdjustmentRate: number | null;
+  taxAdjustmentAmount: number | null;
+  holidayPayMode: string;
   pensionRate: number;
-  bankAccountName: string | null;
+  workplaceAddress: string | null;
+  workplaceCity: string | null;
   bankClearingNumber: string | null;
   bankAccountNumber: string | null;
   iban: string | null;
-  bic: string | null;
   status: string;
-  salaryEntries: SalaryEntry[];
-  expenses: ExpenseEntry[];
+  contributionCategory: string;
+  missing: Array<{ sv: string; en: string }>;
 };
 
-type EmployeePayrollDetailProps = {
+type Props = {
   locale: Locale;
-  employee: EmployeePayload;
+  today: string;
+  employee: DetailEmployee;
+  entries: DetailEntry[];
+  expenses: DetailExpense[];
 };
 
-const createSalaryDefaults = () => ({
-  payrollDate: new Date().toISOString().slice(0, 10),
-  periodFrom: "",
-  periodTo: "",
-  grossSalary: "",
-  bonusAmount: "",
-  overtimeAmount: "",
-  benefitsAmount: "",
-  preliminaryTaxRate: "",
-  employerContributionRate: "",
-  pensionRate: "",
-  notes: ""
-});
+const STATUS: Record<string, { sv: string; en: string; tone: string }> = {
+  DRAFT: { sv: "Utkast", en: "Draft", tone: "badge" },
+  APPROVED: { sv: "Godkänd", en: "Approved", tone: "badge warn" },
+  PAID: { sv: "Betald", en: "Paid", tone: "badge good" }
+};
 
-const createExpenseDefaults = () => ({
-  expenseDate: new Date().toISOString().slice(0, 10),
-  category: "Travel",
-  description: "",
-  grossAmount: "",
-  vatAmount: "",
-  currency: "SEK",
-  receiptReference: "",
-  notes: ""
-});
-
-export const EmployeePayrollDetail = ({ locale, employee }: EmployeePayrollDetailProps) => {
+export const EmployeePayrollDetail = ({ locale, today, employee, entries, expenses }: Props) => {
   const sv = locale === "sv";
-  const numberLocale = sv ? "sv-SE" : "en-GB";
-  const copy = {
-    back: sv ? "Tillbaka till löner" : "Back to salaries",
-    employee: sv ? "Anställd" : "Employee",
-    personalNumber: sv ? "Personnummer" : "Personal Number",
-    taxSettings: sv ? "Skatteinställningar" : "Tax Settings",
-    bankDetails: sv ? "Bankuppgifter" : "Bank Details",
-    salaryTitle: sv ? "Lönekörningar" : "Salary Runs",
-    expenseTitle: sv ? "Utlägg" : "Expense Claims",
-    addSalary: sv ? "Lägg till lönekörning" : "Add Salary Run",
-    addExpense: sv ? "Registrera utlägg" : "Add Expense Claim",
-    save: sv ? "Spara" : "Save",
-    saving: sv ? "Sparar..." : "Saving...",
-    date: sv ? "Datum" : "Date",
-    periodFrom: sv ? "Period från" : "Period From",
-    periodTo: sv ? "Period till" : "Period To",
-    grossSalary: sv ? "Bruttolön" : "Gross Salary",
-    bonus: sv ? "Bonus" : "Bonus",
-    overtime: sv ? "Övertid" : "Overtime",
-    benefits: sv ? "Förmåner" : "Benefits",
-    taxRate: sv ? "Prel. skatt (decimal)" : "Preliminary Tax (decimal)",
-    employerRate: sv ? "Arbetsgivaravgift (decimal)" : "Employer Contribution (decimal)",
-    pensionRate: sv ? "Pension (decimal)" : "Pension (decimal)",
-    notes: sv ? "Noteringar" : "Notes",
-    status: sv ? "Status" : "Status",
-    approve: sv ? "Godkänn" : "Approve",
-    pay: sv ? "Markera betald" : "Mark Paid",
-    paid: sv ? "Betald" : "Paid",
-    approved: sv ? "Godkänd" : "Approved",
-    draft: sv ? "Utkast" : "Draft",
-    category: sv ? "Kategori" : "Category",
-    description: sv ? "Beskrivning" : "Description",
-    grossAmount: sv ? "Brutto" : "Gross",
-    vatAmount: sv ? "Moms" : "VAT",
-    netAmount: sv ? "Netto" : "Net",
-    currency: sv ? "Valuta" : "Currency",
-    receiptRef: sv ? "Kvitto-/referensnr" : "Receipt/Reference",
-    noneSalary: sv ? "Inga lönekörningar registrerade." : "No salary runs recorded.",
-    noneExpense: sv ? "Inga utlägg registrerade." : "No expenses recorded.",
-    totals: sv ? "Summering" : "Totals",
-    salaryGrossTotal: sv ? "Bruttolön totalt" : "Gross Salary Total",
-    salaryNetTotal: sv ? "Nettolön totalt" : "Net Salary Total",
-    salaryTaxTotal: sv ? "Prel. skatt totalt" : "Preliminary Tax Total",
-    salaryPensionTotal: sv ? "Pension totalt" : "Pension Total",
-    salaryEmployerTotal: sv ? "Arbetsgivaravgift totalt" : "Employer Contribution Total",
-    expenseTotal: sv ? "Utlägg totalt" : "Expense Total",
-    pendingExpense: sv ? "Ej godkända utlägg" : "Pending Expenses",
-    actions: sv ? "Åtgärder" : "Actions",
-    failed: sv ? "Åtgärden misslyckades." : "Action failed."
-  };
+  const router = useRouter();
+  const { canWrite } = useSessionInfo();
+  const money = (value: number) => formatMoney(value, "SEK", sv ? "sv-SE" : "en-GB");
+  const t = (pair: { sv: string; en: string }) => (sv ? pair.sv : pair.en);
 
-  const [salaryEntries, setSalaryEntries] = useState<SalaryEntry[]>(employee.salaryEntries);
-  const [expenses, setExpenses] = useState<ExpenseEntry[]>(employee.expenses);
-  const [salaryForm, setSalaryForm] = useState(() => ({
-    ...createSalaryDefaults(),
-    preliminaryTaxRate: employee.preliminaryTaxRate.toFixed(4),
-    employerContributionRate: employee.employerContributionRate.toFixed(4),
-    pensionRate: employee.pensionRate.toFixed(4)
-  }));
-  const [expenseForm, setExpenseForm] = useState(createExpenseDefaults);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [editingProfile, setEditingProfile] = useState<EmployeeFormValue | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
+  const [newItems, setNewItems] = useState<SalaryItemsValue | null>(null);
+  const [editing, setEditing] = useState<{ id: string; value: SalaryItemsValue } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  const salaryTotals = useMemo(() => {
-    return salaryEntries.reduce(
-      (accumulator, entry) => {
-        accumulator.gross += entry.taxableGross;
-        accumulator.net += entry.netSalary;
-        accumulator.tax += entry.preliminaryTaxAmount;
-        accumulator.pension += entry.pensionAmount;
-        accumulator.employer += entry.employerContributionAmount;
-        return accumulator;
-      },
-      { gross: 0, net: 0, tax: 0, pension: 0, employer: 0 }
-    );
-  }, [salaryEntries]);
+  const refresh = () => router.refresh();
 
-  const expenseTotals = useMemo(() => {
-    return expenses.reduce(
-      (accumulator, entry) => {
-        accumulator.total += entry.grossAmount;
-        if (entry.status === "PENDING") accumulator.pending += entry.grossAmount;
-        return accumulator;
-      },
-      { total: 0, pending: 0 }
-    );
-  }, [expenses]);
+  const startEditProfile = async () => {
+    setProfileError(null);
+    const response = await fetch(`/api/salaries/employees/${employee.id}?full=1`);
+    const json = (await response.json()) as { employee?: Record<string, string | number | null>; error?: string };
+    if (!response.ok || !json.employee) {
+      setProfileError(json.error ?? (sv ? "Kunde inte hämta uppgifterna." : "Could not load the details."));
+      return;
+    }
+    setEditingProfile(employeeFormFrom(json.employee));
+  };
 
-  const submitSalary = async (event: React.FormEvent) => {
-    event.preventDefault();
+  const saveProfile = async (value: EmployeeFormValue) => {
+    const response = await fetch(`/api/salaries/employees/${employee.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(employeePayload(value))
+    });
+    const json = (await response.json()) as { error?: string };
+    if (!response.ok) throw new Error(json.error ?? (sv ? "Kunde inte spara." : "Could not save."));
+    setEditingProfile(null);
+    refresh();
+  };
+
+  const setStatus = async (status: "ACTIVE" | "INACTIVE") => {
+    const response = await fetch(`/api/salaries/employees/${employee.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status })
+    });
+    if (response.ok) refresh();
+  };
+
+  const blankItems = (): SalaryItemsValue => ({
+    payrollDate: today,
+    periodFrom: `${today.slice(0, 8)}01`,
+    periodTo: "",
+    monthlySalary: employee.monthlySalary !== null ? String(employee.monthlySalary) : "",
+    hours: "",
+    hourlyRate: employee.hourlyRate !== null ? String(employee.hourlyRate) : "",
+    overtimeAmount: "",
+    bonusAmount: "",
+    benefitsAmount: "",
+    taxableMileageAmount: "",
+    taxableTravelAmount: "",
+    taxFreeMileageAmount: "",
+    taxFreeTravelAmount: "",
+    notes: ""
+  });
+
+  const saveSalary = async (mode: "create" | "update") => {
+    setSaving(true);
     setError(null);
-    setBusyKey("create-salary");
     try {
-      const response = await fetch(`/api/salaries/employees/${employee.id}/salary`, {
-        method: "POST",
+      const value = mode === "create" ? newItems! : editing!.value;
+      const response = await fetch(mode === "create" ? `/api/salaries/employees/${employee.id}/salary` : `/api/salaries/salary/${editing!.id}`, {
+        method: mode === "create" ? "POST" : "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          payrollDate: salaryForm.payrollDate,
-          periodFrom: salaryForm.periodFrom || undefined,
-          periodTo: salaryForm.periodTo || undefined,
-          grossSalary: Number(salaryForm.grossSalary),
-          bonusAmount: Number(salaryForm.bonusAmount || "0"),
-          overtimeAmount: Number(salaryForm.overtimeAmount || "0"),
-          benefitsAmount: Number(salaryForm.benefitsAmount || "0"),
-          preliminaryTaxRate: Number(salaryForm.preliminaryTaxRate),
-          employerContributionRate: Number(salaryForm.employerContributionRate),
-          pensionRate: Number(salaryForm.pensionRate),
-          notes: salaryForm.notes || undefined
-        })
+        body: JSON.stringify(salaryItemsPayload(value, employee.salaryType))
       });
-      const json = (await response.json()) as { salaryEntry?: SalaryEntry; error?: string };
-      if (!response.ok || !json.salaryEntry) {
-        throw new Error(json.error ?? copy.failed);
-      }
-      const salaryEntry = json.salaryEntry;
-      setSalaryEntries((previous) => [salaryEntry, ...previous]);
-      setSalaryForm({
-        ...createSalaryDefaults(),
-        preliminaryTaxRate: employee.preliminaryTaxRate.toFixed(4),
-        employerContributionRate: employee.employerContributionRate.toFixed(4),
-        pensionRate: employee.pensionRate.toFixed(4)
-      });
-    } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : copy.failed);
+      const json = (await response.json()) as { error?: string };
+      if (!response.ok) throw new Error(json.error ?? (sv ? "Kunde inte spara lönen." : "Could not save the salary."));
+      setNewItems(null);
+      setEditing(null);
+      refresh();
+    } catch (saveError) {
+      setError(saveError instanceof Error ? saveError.message : String(saveError));
     } finally {
-      setBusyKey(null);
+      setSaving(false);
     }
   };
 
-  const submitExpense = async (event: React.FormEvent) => {
-    event.preventDefault();
-    setError(null);
-    setBusyKey("create-expense");
-    try {
-      const response = await fetch(`/api/salaries/employees/${employee.id}/expenses`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          expenseDate: expenseForm.expenseDate,
-          category: expenseForm.category,
-          description: expenseForm.description,
-          grossAmount: Number(expenseForm.grossAmount),
-          vatAmount: Number(expenseForm.vatAmount || "0"),
-          currency: expenseForm.currency,
-          receiptReference: expenseForm.receiptReference || undefined,
-          notes: expenseForm.notes || undefined
-        })
-      });
-      const json = (await response.json()) as { expense?: ExpenseEntry; error?: string };
-      if (!response.ok || !json.expense) {
-        throw new Error(json.error ?? copy.failed);
-      }
-      const expense = json.expense;
-      setExpenses((previous) => [expense, ...previous]);
-      setExpenseForm(createExpenseDefaults());
-    } catch (submitError) {
-      setError(submitError instanceof Error ? submitError.message : copy.failed);
-    } finally {
-      setBusyKey(null);
+  const taxSummary = () => {
+    if (employee.taxMode === "TABLE") {
+      return employee.taxTable
+        ? sv
+          ? `Tabell ${employee.taxTable}, ${employee.taxColumn ? `kolumn ${employee.taxColumn}` : "kolumn från personnumret"}`
+          : `Table ${employee.taxTable}, ${employee.taxColumn ? `column ${employee.taxColumn}` : "column from the personnummer"}`
+        : sv ? "Tabell saknas" : "Table missing";
     }
-  };
-
-  const approveSalary = async (id: string) => {
-    setError(null);
-    setBusyKey(`approve-salary-${id}`);
-    try {
-      const response = await fetch(`/api/salaries/salary/${id}/approve`, { method: "POST" });
-      const json = (await response.json()) as { salaryEntry?: Partial<SalaryEntry>; error?: string };
-      if (!response.ok || !json.salaryEntry) throw new Error(json.error ?? copy.failed);
-      setSalaryEntries((previous) =>
-        previous.map((entry) => (entry.id === id ? { ...entry, ...json.salaryEntry } as SalaryEntry : entry))
-      );
-    } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : copy.failed);
-    } finally {
-      setBusyKey(null);
+    if (employee.taxMode === "ADJUSTED_PERCENT" && employee.taxAdjustmentRate !== null) {
+      return `${t(TAX_MODE_HELP.ADJUSTED_PERCENT.title)}: ${Math.round(employee.taxAdjustmentRate * 10000) / 100} %`;
     }
-  };
-
-  const paySalary = async (id: string) => {
-    setError(null);
-    setBusyKey(`pay-salary-${id}`);
-    try {
-      const response = await fetch(`/api/salaries/salary/${id}/pay`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({})
-      });
-      const json = (await response.json()) as { salaryEntry?: Partial<SalaryEntry>; error?: string };
-      if (!response.ok || !json.salaryEntry) throw new Error(json.error ?? copy.failed);
-      setSalaryEntries((previous) =>
-        previous.map((entry) => (entry.id === id ? { ...entry, ...json.salaryEntry } as SalaryEntry : entry))
-      );
-    } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : copy.failed);
-    } finally {
-      setBusyKey(null);
+    if (employee.taxMode === "ADJUSTED_AMOUNT" && employee.taxAdjustmentAmount !== null) {
+      return `${t(TAX_MODE_HELP.ADJUSTED_AMOUNT.title)}: ${money(employee.taxAdjustmentAmount)}`;
     }
-  };
-
-  const approveExpense = async (id: string) => {
-    setError(null);
-    setBusyKey(`approve-expense-${id}`);
-    try {
-      const response = await fetch(`/api/salaries/expenses/${id}/approve`, { method: "POST" });
-      const json = (await response.json()) as { expense?: Partial<ExpenseEntry>; error?: string };
-      if (!response.ok || !json.expense) throw new Error(json.error ?? copy.failed);
-      setExpenses((previous) =>
-        previous.map((entry) => (entry.id === id ? { ...entry, ...json.expense } as ExpenseEntry : entry))
-      );
-    } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : copy.failed);
-    } finally {
-      setBusyKey(null);
-    }
-  };
-
-  const payExpense = async (id: string) => {
-    setError(null);
-    setBusyKey(`pay-expense-${id}`);
-    try {
-      const response = await fetch(`/api/salaries/expenses/${id}/pay`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({})
-      });
-      const json = (await response.json()) as { expense?: Partial<ExpenseEntry>; error?: string };
-      if (!response.ok || !json.expense) throw new Error(json.error ?? copy.failed);
-      setExpenses((previous) =>
-        previous.map((entry) => (entry.id === id ? { ...entry, ...json.expense } as ExpenseEntry : entry))
-      );
-    } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : copy.failed);
-    } finally {
-      setBusyKey(null);
-    }
+    return t(TAX_MODE_HELP[employee.taxMode]?.title ?? TAX_MODE_HELP.TABLE.title);
   };
 
   return (
     <section className="page">
       <div className="row">
-        <Link href="/salaries">{copy.back}</Link>
+        <Link className="textLink" href="/salaries">
+          {sv ? "Tillbaka till löner" : "Back to payroll"}
+        </Link>
       </div>
+      <h1 className="title">{employee.fullName}</h1>
 
-      <article className="card" id="salary-employee-profile">
-        <h2>{copy.employee}</h2>
-        <p className="kpi">{employee.fullName}</p>
-        <div className="grid">
-          <p className="note">{copy.personalNumber}: {employee.personalNumber}</p>
-          <p className="note">Email: {employee.email || "-"}</p>
-          <p className="note">{sv ? "Telefon" : "Phone"}: {employee.phone || "-"}</p>
-          <p className="note">{copy.status}: {employee.status}</p>
-        </div>
-        <h3>{copy.taxSettings}</h3>
-        <div className="grid">
-          <p className="note">Tax table: {employee.taxTable || "-"}</p>
-          <p className="note">{copy.taxRate}: {employee.preliminaryTaxRate.toFixed(4)}</p>
-          <p className="note">{copy.employerRate}: {employee.employerContributionRate.toFixed(4)}</p>
-          <p className="note">{copy.pensionRate}: {employee.pensionRate.toFixed(4)}</p>
-        </div>
-        <h3>{copy.bankDetails}</h3>
-        <div className="grid">
-          <p className="note">{sv ? "Kontoinnehavare" : "Account Name"}: {employee.bankAccountName || "-"}</p>
-          <p className="note">{sv ? "Clearingnummer" : "Clearing Number"}: {employee.bankClearingNumber || "-"}</p>
-          <p className="note">{sv ? "Kontonummer" : "Account Number"}: {employee.bankAccountNumber || "-"}</p>
-          <p className="note">IBAN: {employee.iban || "-"}</p>
-          <p className="note">BIC: {employee.bic || "-"}</p>
-        </div>
+      <article className="card stack" id="salary-employee-profile" style={{ padding: 24 }}>
+        {editingProfile ? (
+          <EmployeeForm
+            locale={locale}
+            initial={editingProfile}
+            submitLabel={sv ? "Spara ändringar" : "Save changes"}
+            onSubmit={saveProfile}
+            onCancel={() => setEditingProfile(null)}
+          />
+        ) : (
+          <>
+            <div className="grid">
+              <div>
+                <p className="label">{sv ? "Personnummer" : "Personnummer"}</p>
+                <p>{employee.personalNumber}</p>
+              </div>
+              <div>
+                <p className="label">{sv ? "Lön" : "Pay"}</p>
+                <p>
+                  {employee.salaryType === "HOURLY"
+                    ? `${employee.hourlyRate !== null ? money(employee.hourlyRate) : "-"} ${sv ? "per timme" : "per hour"}`
+                    : `${employee.monthlySalary !== null ? money(employee.monthlySalary) : "-"} ${sv ? "per månad" : "per month"}`}
+                </p>
+              </div>
+              <div>
+                <p className="label">{sv ? "Skatt" : "Tax"}</p>
+                <p>{taxSummary()}</p>
+              </div>
+              <div>
+                <p className="label">{sv ? "Arbetsgivaravgift" : "Employer contributions"}</p>
+                <p>{t(CONTRIBUTION_HELP[employee.contributionCategory] ?? CONTRIBUTION_HELP.FULL)}</p>
+              </div>
+              <div>
+                <p className="label">{sv ? "Semesterersättning" : "Holiday pay"}</p>
+                <p>{employee.holidayPayMode === "PERCENT_12" ? (sv ? "12 % med varje lön" : "12 % with every salary") : sv ? "Nej" : "No"}</p>
+              </div>
+              <div>
+                <p className="label">{sv ? "Bankkonto" : "Bank account"}</p>
+                <p>{employee.bankAccountNumber ? `${employee.bankClearingNumber ?? ""} ${employee.bankAccountNumber}`.trim() : (employee.iban ?? "-")}</p>
+              </div>
+            </div>
+            {employee.missing.length > 0 ? (
+              <p className="badge warn" style={{ whiteSpace: "normal" }}>
+                {sv ? "Fyll i innan lönen: " : "Fill in before payroll: "}
+                {employee.missing.map(t).join(", ")}
+              </p>
+            ) : null}
+            {profileError ? <p className="error">{profileError}</p> : null}
+            {canWrite ? (
+              <div className="row">
+                <button type="button" className="button secondary" onClick={startEditProfile}>
+                  {sv ? "Ändra uppgifter" : "Edit details"}
+                </button>
+                {employee.status === "ACTIVE" ? (
+                  <button type="button" className="button tertiary" onClick={() => setStatus("INACTIVE")}>
+                    {sv ? "Avsluta anställningen" : "End the employment"}
+                  </button>
+                ) : (
+                  <button type="button" className="button tertiary" onClick={() => setStatus("ACTIVE")}>
+                    {sv ? "Gör aktiv igen" : "Make active again"}
+                  </button>
+                )}
+              </div>
+            ) : null}
+          </>
+        )}
       </article>
 
-      <article className="card" id="salary-employee-totals">
-        <h2>{copy.totals}</h2>
-        <div className="grid">
-          <div>
-            <p className="label">{copy.salaryGrossTotal}</p>
-            <p className="kpi">{formatMoney(salaryTotals.gross, "SEK", numberLocale)}</p>
-          </div>
-          <div>
-            <p className="label">{copy.salaryNetTotal}</p>
-            <p className="kpi">{formatMoney(salaryTotals.net, "SEK", numberLocale)}</p>
-          </div>
-          <div>
-            <p className="label">{copy.salaryTaxTotal}</p>
-            <p className="kpi">{formatMoney(salaryTotals.tax, "SEK", numberLocale)}</p>
-          </div>
-          <div>
-            <p className="label">{copy.salaryPensionTotal}</p>
-            <p className="kpi">{formatMoney(salaryTotals.pension, "SEK", numberLocale)}</p>
-          </div>
-          <div>
-            <p className="label">{copy.salaryEmployerTotal}</p>
-            <p className="kpi">{formatMoney(salaryTotals.employer, "SEK", numberLocale)}</p>
-          </div>
-          <div>
-            <p className="label">{copy.expenseTotal}</p>
-            <p className="kpi">{formatMoney(expenseTotals.total, "SEK", numberLocale)}</p>
-          </div>
-          <div>
-            <p className="label">{copy.pendingExpense}</p>
-            <p className="kpi">{formatMoney(expenseTotals.pending, "SEK", numberLocale)}</p>
-          </div>
-        </div>
-      </article>
-
-      <article className="card" id="salary-runs">
-        <h2>{copy.salaryTitle}</h2>
-        <form className="stack" onSubmit={submitSalary}>
-          <div className="row">
-            <label className="stack">
-              {copy.date}
-              <input
-                type="date"
-                required
-                value={salaryForm.payrollDate}
-                onChange={(event) => setSalaryForm((prev) => ({ ...prev, payrollDate: event.target.value }))}
-              />
-            </label>
-            <label className="stack">
-              {copy.periodFrom}
-              <input
-                type="date"
-                value={salaryForm.periodFrom}
-                onChange={(event) => setSalaryForm((prev) => ({ ...prev, periodFrom: event.target.value }))}
-              />
-            </label>
-            <label className="stack">
-              {copy.periodTo}
-              <input
-                type="date"
-                value={salaryForm.periodTo}
-                onChange={(event) => setSalaryForm((prev) => ({ ...prev, periodTo: event.target.value }))}
-              />
-            </label>
-          </div>
-          <div className="row">
-            <label className="stack">
-              {copy.grossSalary}
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                required
-                value={salaryForm.grossSalary}
-                onChange={(event) => setSalaryForm((prev) => ({ ...prev, grossSalary: event.target.value }))}
-              />
-            </label>
-            <label className="stack">
-              {copy.bonus}
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                value={salaryForm.bonusAmount}
-                onChange={(event) => setSalaryForm((prev) => ({ ...prev, bonusAmount: event.target.value }))}
-              />
-            </label>
-            <label className="stack">
-              {copy.overtime}
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                value={salaryForm.overtimeAmount}
-                onChange={(event) => setSalaryForm((prev) => ({ ...prev, overtimeAmount: event.target.value }))}
-              />
-            </label>
-            <label className="stack">
-              {copy.benefits}
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                value={salaryForm.benefitsAmount}
-                onChange={(event) => setSalaryForm((prev) => ({ ...prev, benefitsAmount: event.target.value }))}
-              />
-            </label>
-          </div>
-          <div className="row">
-            <label className="stack">
-              {copy.taxRate}
-              <input
-                type="number"
-                min={0}
-                max={1}
-                step="0.0001"
-                value={salaryForm.preliminaryTaxRate}
-                onChange={(event) =>
-                  setSalaryForm((prev) => ({ ...prev, preliminaryTaxRate: event.target.value }))
-                }
-              />
-            </label>
-            <label className="stack">
-              {copy.employerRate}
-              <input
-                type="number"
-                min={0}
-                max={1}
-                step="0.0001"
-                value={salaryForm.employerContributionRate}
-                onChange={(event) =>
-                  setSalaryForm((prev) => ({ ...prev, employerContributionRate: event.target.value }))
-                }
-              />
-            </label>
-            <label className="stack">
-              {copy.pensionRate}
-              <input
-                type="number"
-                min={0}
-                max={1}
-                step="0.0001"
-                value={salaryForm.pensionRate}
-                onChange={(event) => setSalaryForm((prev) => ({ ...prev, pensionRate: event.target.value }))}
-              />
-            </label>
-          </div>
-          <label className="stack">
-            {copy.notes}
-            <textarea
-              value={salaryForm.notes}
-              onChange={(event) => setSalaryForm((prev) => ({ ...prev, notes: event.target.value }))}
-            />
-          </label>
-          <div className="row">
-            <button type="submit" disabled={busyKey === "create-salary"}>
-              {busyKey === "create-salary" ? copy.saving : copy.addSalary}
+      <article className="card stack" id="salary-runs" style={{ padding: 24 }}>
+        <div className="row" style={{ justifyContent: "space-between", alignItems: "baseline" }}>
+          <h2 style={{ margin: 0 }}>{sv ? "Löner" : "Salaries"}</h2>
+          {canWrite && employee.status === "ACTIVE" && !newItems ? (
+            <button type="button" className="button secondary" onClick={() => setNewItems(blankItems())}>
+              {sv ? "Ny lön eller extra utbetalning" : "New salary or extra payment"}
             </button>
-          </div>
-        </form>
+          ) : null}
+        </div>
+        <p className="note">
+          {sv ? "Den vanliga månadslönen skapas enklast för alla på en gång under " : "The usual monthly pay is easiest to create for everyone at once in "}
+          <Link className="textLink" href="/salaries/run">
+            {sv ? "Kör lönen" : "Run payroll"}
+          </Link>
+          .
+        </p>
 
-        <div className="tableWrap ledgerTableWrap">
+        {newItems ? (
+          <div className="card stack" style={{ padding: 16 }}>
+            <SalaryItemsForm locale={locale} employeeId={employee.id} salaryType={employee.salaryType} value={newItems} onChange={setNewItems} />
+            <div className="row">
+              <button type="button" disabled={saving} onClick={() => saveSalary("create")}>
+                {saving ? (sv ? "Sparar..." : "Saving...") : sv ? "Spara som utkast" : "Save as draft"}
+              </button>
+              <button type="button" className="button tertiary" onClick={() => setNewItems(null)}>
+                {sv ? "Avbryt" : "Cancel"}
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {error ? <p className="error" role="alert">{error}</p> : null}
+
+        <div className="tableWrap">
           <table>
             <thead>
               <tr>
-                <th>{copy.date}</th>
-                <th>{copy.periodFrom}</th>
-                <th>{copy.periodTo}</th>
-                <th>{copy.grossSalary}</th>
-                <th>{copy.salaryTaxTotal}</th>
-                <th>{copy.salaryEmployerTotal}</th>
-                <th>{copy.salaryPensionTotal}</th>
-                <th>{copy.salaryNetTotal}</th>
-                <th>{copy.status}</th>
-                <th>{copy.actions}</th>
+                <th scope="col">{sv ? "Utbetalning" : "Payment"}</th>
+                <th scope="col" style={{ textAlign: "right" }}>{sv ? "Brutto" : "Gross"}</th>
+                <th scope="col" style={{ textAlign: "right" }}>{sv ? "Skatt" : "Tax"}</th>
+                <th scope="col" style={{ textAlign: "right" }}>{sv ? "Netto" : "Net"}</th>
+                <th scope="col" style={{ textAlign: "right" }}>{sv ? "Avgifter" : "Contributions"}</th>
+                <th scope="col">{sv ? "Status" : "Status"}</th>
+                <th scope="col">{sv ? "Åtgärder" : "Actions"}</th>
               </tr>
             </thead>
             <tbody>
-              {salaryEntries.map((entry) => (
-                <tr key={entry.id}>
-                  <td>{entry.payrollDate}</td>
-                  <td>{entry.periodFrom || "-"}</td>
-                  <td>{entry.periodTo || "-"}</td>
-                  <td>{formatMoney(entry.taxableGross, "SEK", numberLocale)}</td>
-                  <td>{formatMoney(entry.preliminaryTaxAmount, "SEK", numberLocale)}</td>
-                  <td>{formatMoney(entry.employerContributionAmount, "SEK", numberLocale)}</td>
-                  <td>{formatMoney(entry.pensionAmount, "SEK", numberLocale)}</td>
-                  <td>{formatMoney(entry.netSalary, "SEK", numberLocale)}</td>
-                  <td>{entry.status}</td>
-                  <td>
-                    <div className="row">
-                      {entry.status === "DRAFT" && (
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={busyKey === `approve-salary-${entry.id}`}
-                          onClick={() => approveSalary(entry.id)}
-                        >
-                          {busyKey === `approve-salary-${entry.id}` ? copy.saving : copy.approve}
+              {entries.map((entry) =>
+                editing?.id === entry.id ? (
+                  <tr key={entry.id}>
+                    <td colSpan={7}>
+                      <SalaryItemsForm
+                        locale={locale}
+                        employeeId={employee.id}
+                        salaryType={employee.salaryType}
+                        salaryEntryId={entry.id}
+                        value={editing.value}
+                        onChange={(value) => setEditing({ id: entry.id, value })}
+                      />
+                      <div className="row">
+                        <button type="button" disabled={saving} onClick={() => saveSalary("update")}>
+                          {saving ? (sv ? "Sparar..." : "Saving...") : sv ? "Spara" : "Save"}
                         </button>
-                      )}
-                      {entry.status === "APPROVED" && (
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={busyKey === `pay-salary-${entry.id}`}
-                          onClick={() => paySalary(entry.id)}
-                        >
-                          {busyKey === `pay-salary-${entry.id}` ? copy.saving : copy.pay}
+                        <button type="button" className="button tertiary" onClick={() => setEditing(null)}>
+                          {sv ? "Avbryt" : "Cancel"}
                         </button>
-                      )}
-                      {entry.status === "PAID" && <span className="badge good">{copy.paid}</span>}
-                    </div>
+                      </div>
+                    </td>
+                  </tr>
+                ) : (
+                  <tr key={entry.id}>
+                    <td style={{ whiteSpace: "nowrap" }}>{entry.payrollDate}</td>
+                    <td style={{ textAlign: "right" }}>{money(entry.taxableGross - entry.benefitsAmount)}</td>
+                    <td style={{ textAlign: "right" }}>{money(entry.preliminaryTaxAmount)}</td>
+                    <td style={{ textAlign: "right" }}>{money(entry.netSalary)}</td>
+                    <td style={{ textAlign: "right" }}>{money(entry.employerContributionAmount)}</td>
+                    <td>
+                      <span className={STATUS[entry.status]?.tone ?? "badge"}>{t(STATUS[entry.status] ?? { sv: entry.status, en: entry.status })}</span>
+                    </td>
+                    <td>
+                      <SalaryEntryActions
+                        locale={locale}
+                        entry={entry}
+                        canWrite={canWrite}
+                        onChanged={refresh}
+                        onEdit={() => setEditing({ id: entry.id, value: salaryItemsFromEntry(entry) })}
+                      />
+                    </td>
+                  </tr>
+                )
+              )}
+              {entries.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="note">
+                    {sv ? "Inga löner än." : "No salaries yet."}
                   </td>
                 </tr>
-              ))}
-              {salaryEntries.length === 0 && (
-                <tr>
-                  <td colSpan={10}>{copy.noneSalary}</td>
-                </tr>
-              )}
+              ) : null}
             </tbody>
           </table>
         </div>
       </article>
 
-      <article className="card" id="salary-expenses">
-        <h2>{copy.expenseTitle}</h2>
-        <form className="stack" onSubmit={submitExpense}>
-          <div className="row">
-            <label className="stack">
-              {copy.date}
-              <input
-                type="date"
-                required
-                value={expenseForm.expenseDate}
-                onChange={(event) => setExpenseForm((prev) => ({ ...prev, expenseDate: event.target.value }))}
-              />
-            </label>
-            <label className="stack">
-              {copy.category}
-              <input
-                required
-                value={expenseForm.category}
-                onChange={(event) => setExpenseForm((prev) => ({ ...prev, category: event.target.value }))}
-              />
-            </label>
-            <label className="stack">
-              {copy.currency}
-              <input
-                required
-                value={expenseForm.currency}
-                maxLength={3}
-                onChange={(event) =>
-                  setExpenseForm((prev) => ({ ...prev, currency: event.target.value.toUpperCase() }))
-                }
-              />
-            </label>
-          </div>
-          <div className="row">
-            <label className="stack">
-              {copy.description}
-              <input
-                required
-                value={expenseForm.description}
-                onChange={(event) => setExpenseForm((prev) => ({ ...prev, description: event.target.value }))}
-              />
-            </label>
-            <label className="stack">
-              {copy.grossAmount}
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                required
-                value={expenseForm.grossAmount}
-                onChange={(event) => setExpenseForm((prev) => ({ ...prev, grossAmount: event.target.value }))}
-              />
-            </label>
-            <label className="stack">
-              {copy.vatAmount}
-              <input
-                type="number"
-                min={0}
-                step="0.01"
-                value={expenseForm.vatAmount}
-                onChange={(event) => setExpenseForm((prev) => ({ ...prev, vatAmount: event.target.value }))}
-              />
-            </label>
-            <label className="stack">
-              {copy.receiptRef}
-              <input
-                value={expenseForm.receiptReference}
-                onChange={(event) =>
-                  setExpenseForm((prev) => ({ ...prev, receiptReference: event.target.value }))
-                }
-              />
-            </label>
-          </div>
-          <label className="stack">
-            {copy.notes}
-            <textarea
-              value={expenseForm.notes}
-              onChange={(event) => setExpenseForm((prev) => ({ ...prev, notes: event.target.value }))}
-            />
-          </label>
-          <div className="row">
-            <button type="submit" disabled={busyKey === "create-expense"}>
-              {busyKey === "create-expense" ? copy.saving : copy.addExpense}
-            </button>
-          </div>
-        </form>
-
-        <div className="tableWrap ledgerTableWrap">
-          <table>
-            <thead>
-              <tr>
-                <th>{copy.date}</th>
-                <th>{copy.category}</th>
-                <th>{copy.description}</th>
-                <th>{copy.grossAmount}</th>
-                <th>{copy.vatAmount}</th>
-                <th>{copy.netAmount}</th>
-                <th>{copy.status}</th>
-                <th>{copy.actions}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {expenses.map((entry) => (
-                <tr key={entry.id}>
-                  <td>{entry.expenseDate}</td>
-                  <td>{entry.category}</td>
-                  <td>{entry.description}</td>
-                  <td>{formatMoney(entry.grossAmount, entry.currency, numberLocale)}</td>
-                  <td>{formatMoney(entry.vatAmount, entry.currency, numberLocale)}</td>
-                  <td>{formatMoney(entry.netAmount, entry.currency, numberLocale)}</td>
-                  <td>{entry.status}</td>
-                  <td>
-                    <div className="row">
-                      {entry.status === "PENDING" && (
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={busyKey === `approve-expense-${entry.id}`}
-                          onClick={() => approveExpense(entry.id)}
-                        >
-                          {busyKey === `approve-expense-${entry.id}` ? copy.saving : copy.approve}
-                        </button>
-                      )}
-                      {entry.status === "APPROVED" && (
-                        <button
-                          type="button"
-                          className="secondary"
-                          disabled={busyKey === `pay-expense-${entry.id}`}
-                          onClick={() => payExpense(entry.id)}
-                        >
-                          {busyKey === `pay-expense-${entry.id}` ? copy.saving : copy.pay}
-                        </button>
-                      )}
-                      {entry.status === "PAID" && <span className="badge good">{copy.paid}</span>}
-                    </div>
-                  </td>
-                </tr>
-              ))}
-              {expenses.length === 0 && (
-                <tr>
-                  <td colSpan={8}>{copy.noneExpense}</td>
-                </tr>
-              )}
-            </tbody>
-          </table>
-        </div>
+      <article className="card stack" id="salary-expenses" style={{ padding: 24 }}>
+        <h2 style={{ margin: 0 }}>{sv ? "Utlägg" : "Expense claims"}</h2>
+        <p className="note" style={{ maxWidth: "76ch" }}>
+          {sv
+            ? "Utlägg med kvitto som den anställda har betalat åt företaget. De ersätts skattefritt och redovisas inte i AGI:n."
+            : "Expenses with a receipt that the employee paid for the business. They are repaid tax-free and are not reported in the AGI."}
+        </p>
+        <ExpenseClaims locale={locale} employeeId={employee.id} today={today} expenses={expenses} />
       </article>
-
-      {error && <p className="error">{error}</p>}
     </section>
   );
 };

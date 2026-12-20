@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { formatMoney } from "@/lib/data/format";
 import { type Locale } from "@/lib/i18n/locale";
 
@@ -45,6 +46,7 @@ const suggestType = (code: string): (typeof TYPES)[number] | null => {
 
 export const AccountsBrowser = ({ locale, year, accounts, classes }: AccountsBrowserProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const sv = locale === "sv";
   const money = (value: number) => formatMoney(value, "SEK", sv ? "sv-SE" : "en-GB");
 
@@ -248,14 +250,16 @@ export const AccountsBrowser = ({ locale, year, accounts, classes }: AccountsBro
               <span>{copy.showInactive(inactiveCount)}</span>
             </label>
           ) : null}
-          <div style={{ marginLeft: "auto" }}>
-            <button type="button" className={adding ? "secondary" : undefined} aria-expanded={adding} onClick={() => setAdding(!adding)}>
-              {adding ? copy.cancel : copy.add}
-            </button>
-          </div>
+          {canWrite ? (
+            <div style={{ marginLeft: "auto" }}>
+              <button type="button" className={adding ? "secondary" : undefined} aria-expanded={adding} onClick={() => setAdding(!adding)}>
+                {adding ? copy.cancel : copy.add}
+              </button>
+            </div>
+          ) : null}
         </div>
 
-        {adding ? (
+        {canWrite && adding ? (
           <form className="stack" onSubmit={onAdd} style={{ padding: 16, borderRadius: 12, background: "var(--surface-container-low)" }}>
             <div className="stack" style={{ gap: 4 }}>
               <h2 style={{ margin: 0, fontSize: "1.1rem" }}>{copy.addTitle}</h2>
@@ -329,14 +333,14 @@ export const AccountsBrowser = ({ locale, year, accounts, classes }: AccountsBro
                     <th scope="col" style={{ width: "50%" }}>{copy.account}</th>
                     <th scope="col">{copy.type}</th>
                     <th scope="col" style={{ textAlign: "right" }}>{balanceSheet ? copy.balanceEnd : copy.balanceYear}</th>
-                    <th scope="col" style={{ textAlign: "right" }}>{copy.actions}</th>
+                    {canWrite ? <th scope="col" style={{ textAlign: "right" }}>{copy.actions}</th> : null}
                   </tr>
                 </thead>
                 <tbody>
                   {rows.map((account) => (
                     <tr key={account.id} style={account.isActive ? undefined : { opacity: 0.6 }}>
                       <td>
-                        {renaming?.id === account.id ? (
+                        {canWrite && renaming?.id === account.id ? (
                           <form className="row" onSubmit={onRename} style={{ flexWrap: "nowrap" }}>
                             <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 620 }}>{account.code}</span>
                             <input
@@ -377,6 +381,7 @@ export const AccountsBrowser = ({ locale, year, accounts, classes }: AccountsBro
                       </td>
                       <td>{copy.types[account.type as keyof typeof copy.types] ?? account.type}</td>
                       <td style={numeric}>{money(account.balance)}</td>
+                      {canWrite ? (
                       <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                         <button
                           type="button"
@@ -402,6 +407,7 @@ export const AccountsBrowser = ({ locale, year, accounts, classes }: AccountsBro
                           </button>
                         )}
                       </td>
+                      ) : null}
                     </tr>
                   ))}
                 </tbody>

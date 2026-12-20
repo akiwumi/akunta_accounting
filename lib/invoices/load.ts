@@ -3,7 +3,7 @@ import { prisma } from "@/lib/db";
 import { creditNoteRefunds, invoiceAmounts } from "@/lib/invoices/balance";
 import { buildInvoicePdf } from "@/lib/invoices/pdf";
 import {
-  buildRotRutCase,
+  buildRotRutCases,
   formatPersonnummer,
   isRotRutType,
   parseRotRutDetails,
@@ -56,7 +56,8 @@ export const loadInvoiceForOutput = async (input: { businessId: string; invoiceI
       },
       paidTransaction: {
         select: { id: true }
-      }
+      },
+      ledgerEntries: { orderBy: { createdAt: "asc" }, select: { kind: true, transactionId: true, creditNoteId: true } }
     }
   });
 
@@ -88,7 +89,7 @@ export const loadInvoiceForOutput = async (input: { businessId: string; invoiceI
   }));
 
   // ROT/RUT: the reduction, where the request to Skatteverket stands, and the values of the request.
-  const rotRutDetails = parseRotRutDetails(invoice.rotRutDetailsJson);
+  const rotRutDetails = parseRotRutDetails(invoice.rotRutDetailsJson, invoice.rotRutDeduction);
   let rotRut = null;
   if (isRotRutType(invoice.rotRutType) && rotRutDetails) {
     const lines = invoice.items.map((item) => ({
@@ -98,7 +99,7 @@ export const loadInvoiceForOutput = async (input: { businessId: string; invoiceI
       hours: item.rotRutHours === null ? null : asNumber(item.rotRutHours)
     }));
     const deduction = asNumber(invoice.rotRutDeduction ?? 0);
-    const activePayments = payments.filter((payment) => !payment.cancelled);
+    const activePayments = payments.filter((payment) => !payment.cancelled && payment.amount > 0);
     // The request carries one payment date: the day the customer's last payment arrived.
     const paymentDate = activePayments.length > 0 ? activePayments[activePayments.length - 1].paymentDate : null;
     const payoutTransaction = invoice.rotRutPayoutTransactionId
@@ -107,6 +108,9 @@ export const loadInvoiceForOutput = async (input: { businessId: string; invoiceI
           select: { id: true, verificationNumber: true }
         })
       : null;
+    const requestCases = paymentDate
+      ? buildRotRutCases({ type: invoice.rotRutType, invoiceNumber: invoice.invoiceNumber, details: rotRutDetails, deduction, paymentDate, lines })
+      : [];
     rotRut = {
       type: invoice.rotRutType,
       rate: rotRutDetails.rate,
@@ -135,20 +139,32 @@ export const loadInvoiceForOutput = async (input: { businessId: string; invoiceI
       details: rotRutDetails,
       paymentDate,
       deadline: paymentDate ? rotRutDeadline(paymentDate) : null,
-      /** The values of the request to Skatteverket. Null until the customer has paid. */
-      requestCase: paymentDate
-        ? buildRotRutCase({
-            type: invoice.rotRutType,
-            invoiceNumber: invoice.invoiceNumber,
-            details: rotRutDetails,
-            deduction,
-            paymentDate,
-            lines
-          })
-        : null,
+      /** The values of the request to Skatteverket, one case per buyer. Empty until the customer has paid. */
+      requestCases,
+      /** The first buyer's case (null until the customer has paid). */
+      requestCase: requestCases[0] ?? null,
       lines
     };
   }
+
+  // Fakturametoden: the entries booked for the invoice besides payments, with their verification numbers.
+  const ledgerTransactions = invoice.ledgerEntries.length
+    ? await prisma.transaction.findMany({
+        where: { id: { in: invoice.ledgerEntries.map((entry) => entry.transactionId) }, businessId: input.businessId },
+        select: { id: true, verificationNumber: true, txnDate: true, voidedAt: true }
+      })
+    : [];
+  const ledgerEntries = invoice.ledgerEntries.map((entry) => {
+    const transaction = ledgerTransactions.find((row) => row.id === entry.transactionId);
+    return {
+      kind: entry.kind,
+      transactionId: entry.transactionId,
+      creditNoteId: entry.creditNoteId,
+      verificationNumber: transaction?.verificationNumber ?? null,
+      date: transaction?.txnDate ?? null,
+      cancelled: Boolean(transaction?.voidedAt)
+    };
+  });
 
   return {
     id: invoice.id,
@@ -194,7 +210,15 @@ export const loadInvoiceForOutput = async (input: { businessId: string; invoiceI
     rotRut,
     /** The business's own personnummer or organisation number, for the request to Skatteverket. */
     performerId: invoice.business.personnummer ?? invoice.business.invoiceSenderOrgNumber ?? null,
-    accrual: invoice.business.bookkeepingMethod === "fakturametoden",
+    /** This invoice was booked when issued (fakturametoden). Fixed when it was created. */
+    accrual: invoice.ledgerMethod === "fakturametoden",
+    /** The business uses fakturametoden today (an older invoice may still be booked when paid). */
+    businessAccrual: invoice.business.bookkeepingMethod === "fakturametoden",
+    fxRateToSek: invoice.fxRateToSek === null ? null : asNumber(invoice.fxRateToSek),
+    writtenOffAmount: amounts.writtenOffAmount,
+    writtenOffAt: invoice.writtenOffAt,
+    overpaidAmount: amounts.overpaidAmount,
+    ledgerEntries,
     payments,
     creditNotes,
     paidTransactionId: invoice.paidTransaction?.id ?? null,
@@ -287,6 +311,12 @@ export const renderInvoicePdf = (invoice: LoadedInvoice): Buffer =>
           deduction: invoice.rotRut.deduction,
           approvedAmount: invoice.rotRut.payoutAmount,
           personnummer: formatPersonnummer(invoice.rotRut.details.personnummer),
+          buyers: invoice.rotRut.details.buyers.map((buyer) => ({
+            name: buyer.name ?? null,
+            personnummer: formatPersonnummer(buyer.personnummer),
+            share: buyer.share,
+            deduction: buyer.deduction
+          })),
           property: rotRutPropertyText(invoice.rotRut.details, invoice.businessLocale),
           works: workSummary(invoice.rotRut.lines, invoice.businessLocale)
         }

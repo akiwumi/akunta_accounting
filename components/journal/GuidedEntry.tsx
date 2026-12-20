@@ -14,6 +14,8 @@ import {
   type PreviewEntryView
 } from "@/components/journal/shared";
 import { situationGroups, type Situation, type SituationId } from "@/components/journal/situations";
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { formatMoney } from "@/lib/data/format";
 import { type Locale } from "@/lib/i18n/locale";
 
@@ -45,6 +47,8 @@ type DepreciationSuggestion = {
   assets: Array<{ description: string; category: string; amount: number }>;
   assetCount: number;
   alreadyBooked: number;
+  /** Register cost with no matching balance on the asset accounts. */
+  notOnBooks?: { equipment: number; vehicle: number; building: number; intangible: number };
 };
 
 type ReceivablesSuggestion = {
@@ -88,6 +92,8 @@ type Values = {
   sales6: string;
   sales0: string;
   reverse: boolean;
+  assetCategory: (typeof DEPRECIATION_KEYS)[number];
+  costAccount: string;
 };
 
 const SIMPLE: SituationId[] = [
@@ -187,6 +193,12 @@ const buildInput = ({
       if (!dated || amount === null || !values.confirmPrivate) return null;
       return { date: values.date, amount, kind: values.taxKind, confirmPrivate: true, bankAccount: values.bankAccount, text };
     }
+    if (id === "capitalise_asset") {
+      if (invalid(values.amount)) problem = copy.invalid;
+      const amount = validAmount(values.amount);
+      if (!dated || amount === null || !values.costAccount) return null;
+      return { date: values.date, category: values.assetCategory, amount, fromAccount: values.costAccount, text };
+    }
     if (id === "depreciation" || id === "year_end_receivables") {
       const keys = id === "depreciation" ? DEPRECIATION_KEYS : SALES_KEYS;
       const amounts: Record<string, number> = {};
@@ -231,6 +243,7 @@ const buildInput = ({
 
 export const GuidedEntry = ({ locale, accounts, today, defaultYear, years, defaultVatPeriodEnd, cashMethod }: GuidedEntryProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const sv = locale === "sv";
   const money = (value: number) => formatMoney(value, "SEK", sv ? "sv-SE" : "en-GB");
   const groups = situationGroups(sv);
@@ -288,7 +301,15 @@ export const GuidedEntry = ({ locale, accounts, today, defaultYear, years, defau
         depAlready: (amount: string) =>
           `Det finns redan ${amount} bokfört som avskrivning det här året. Kontrollera att du inte bokför samma avskrivning två gånger.`,
         depAssumes:
-          "Avskrivning förutsätter att inköpet är bokfört som en tillgång (till exempel konto 1220 Inventarier) och inte redan som en kostnad. Annars dras kostnaden två gånger.",
+          "Avskrivning förutsätter att inköpet är bokfört som en tillgång (till exempel konto 1220 Inventarier) och inte redan som en kostnad. Annars dras kostnaden två gånger. Det kontrolleras när du sparar.",
+        depNotOnBooks: (amount: string) =>
+          `${amount} av inköpen i registret finns inte på något tillgångskonto. De är troligen bokförda som en kostnad när kvittot bokfördes. För över dem till tillgångskontot först, annars kan de inte skrivas av.`,
+        depMoveButton: "Flytta inköp till anläggningstillgångar",
+        capCategory: "Vad köptes?",
+        capCostAccount: "Kontot där inköpet bokfördes",
+        capCostAccountHelp: "Titta på verifikationen för kvittot. Vanligast är 5410 Förbrukningsinventarier.",
+        capDateHelp: "Samma år som inköpet. Är det året redan stängt går det inte att flytta, och då ska inköpet inte heller skrivas av.",
+        capAmountHelp: "Inköpspriset utan moms.",
         assetsLink: "Öppna inventarieregistret",
         loading: "Hämtar förslag...",
         sales25: "Fakturor med 25 % moms",
@@ -386,7 +407,15 @@ export const GuidedEntry = ({ locale, accounts, today, defaultYear, years, defau
         depAlready: (amount: string) =>
           `${amount} is already booked as depreciation this year. Check that you do not book the same depreciation twice.`,
         depAssumes:
-          "Depreciation assumes the purchase is booked as an asset (for example account 1220 Inventarier) and not already as a cost. Otherwise the cost is deducted twice.",
+          "Depreciation assumes the purchase is booked as an asset (for example account 1220 Inventarier) and not already as a cost. Otherwise the cost is deducted twice. This is checked when you save.",
+        depNotOnBooks: (amount: string) =>
+          `${amount} of the purchases in the register is not on any asset account. It was most likely booked as a cost when the receipt was booked. Move it to the asset account first, or it cannot be depreciated.`,
+        depMoveButton: "Move purchases to fixed assets",
+        capCategory: "What was bought?",
+        capCostAccount: "The account the purchase was booked on",
+        capCostAccountHelp: "Look at the entry for the receipt. The most common is 5410 Förbrukningsinventarier.",
+        capDateHelp: "The same year as the purchase. If that year is already closed it cannot be moved, and then it must not be depreciated either.",
+        capAmountHelp: "The purchase price without VAT.",
         assetsLink: "Open the asset register",
         loading: "Fetching a suggestion...",
         sales25: "Invoices with 25% VAT",
@@ -470,7 +499,9 @@ export const GuidedEntry = ({ locale, accounts, today, defaultYear, years, defau
     sales12: "",
     sales6: "",
     sales0: "",
-    reverse: true
+    reverse: true,
+    assetCategory: "equipment",
+    costAccount: costAccounts.find((account) => account.code === "5410")?.code ?? costAccounts[0]?.code ?? "5410"
   });
 
   const [situation, setSituation] = useState<Situation | null>(null);
@@ -657,6 +688,8 @@ export const GuidedEntry = ({ locale, accounts, today, defaultYear, years, defau
     }
   };
 
+  if (!canWrite) return <ReadOnlyNote locale={locale} />;
+
   // ─── The list of situations ────────────────────────────────────────────────
 
   if (!situation) {
@@ -802,6 +835,22 @@ export const GuidedEntry = ({ locale, accounts, today, defaultYear, years, defau
   );
 
   const bankLabel = moneyIn ? copy.toAccount : copy.fromAccount;
+  const notOnBooks = depreciation?.notOnBooks;
+  const notOnBooksTotal = notOnBooks
+    ? Math.round(DEPRECIATION_KEYS.reduce((total, key) => total + notOnBooks[key], 0) * 100) / 100
+    : 0;
+  const openCapitalise = () => {
+    const target = groups.flatMap((group) => group.situations).find((candidate) => candidate.id === "capitalise_asset");
+    if (!target || !notOnBooks) return;
+    const largest = DEPRECIATION_KEYS.reduce((best, key) => (notOnBooks[key] > notOnBooks[best] ? key : best), DEPRECIATION_KEYS[0]);
+    open(target);
+    setValues((current) => ({
+      ...current,
+      date: `${values.year}-12-31` < today ? `${values.year}-12-31` : today,
+      assetCategory: largest,
+      amount: amountText(notOnBooks[largest], sv)
+    }));
+  };
   const vatOwed = vatBalances ? (id === "vat_paid" ? vatBalances.net : -vatBalances.net) : 0;
 
   return (
@@ -909,6 +958,37 @@ export const GuidedEntry = ({ locale, accounts, today, defaultYear, years, defau
         </div>
       ) : null}
 
+      {id === "capitalise_asset" ? (
+        <div className="row" style={{ alignItems: "flex-start" }}>
+          {amountField("amount", copy.amount, copy.capAmountHelp, true)}
+          {dateField(copy.date, copy.capDateHelp)}
+          <label className="stack" style={{ flex: "1 1 200px", maxWidth: 280 }}>
+            {copy.capCategory}
+            <select
+              value={values.assetCategory}
+              onChange={(event) => set("assetCategory", event.target.value as Values["assetCategory"])}
+            >
+              <option value="equipment">{copy.depEquipment}</option>
+              <option value="vehicle">{copy.depVehicle}</option>
+              <option value="building">{copy.depBuilding}</option>
+              <option value="intangible">{copy.depIntangible}</option>
+            </select>
+          </label>
+          <label className="stack" style={{ flex: "1 1 240px", maxWidth: 360 }}>
+            {copy.capCostAccount}
+            <select value={values.costAccount} onChange={(event) => set("costAccount", event.target.value)}>
+              {costAccounts.map((account) => (
+                <option key={account.id} value={account.code}>
+                  {account.code} {account.name}
+                </option>
+              ))}
+            </select>
+            <span className="note">{copy.capCostAccountHelp}</span>
+          </label>
+          {noteField}
+        </div>
+      ) : null}
+
       {id === "depreciation" ? (
         <div className="stack">
           <div className="row" style={{ alignItems: "flex-start" }}>
@@ -939,7 +1019,20 @@ export const GuidedEntry = ({ locale, accounts, today, defaultYear, years, defau
               {depreciation.alreadyBooked > 0 ? (
                 <p className="error" role="alert">{copy.depAlready(money(depreciation.alreadyBooked))}</p>
               ) : null}
-              <p className="note" style={{ maxWidth: "76ch" }}>{copy.depAssumes}</p>
+              {notOnBooksTotal > 0 ? (
+                <div className="stack" style={{ gap: 8 }}>
+                  <p className="error" role="alert" style={{ maxWidth: "76ch" }}>
+                    {copy.depNotOnBooks(money(notOnBooksTotal))}
+                  </p>
+                  <div>
+                    <button type="button" className="secondary" onClick={openCapitalise}>
+                      {copy.depMoveButton}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <p className="note" style={{ maxWidth: "76ch" }}>{copy.depAssumes}</p>
+              )}
               <p className="note">
                 <Link className="textLink" href="/assets">
                   {copy.assetsLink}

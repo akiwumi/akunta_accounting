@@ -2,9 +2,9 @@
  * POST /api/invoices/[id]/pay
  *
  * Registers payment in full of an invoice nothing has been paid or credited
- * on yet. The payment is booked in the ledger on the payment date
- * (kontantmetoden). For part payments, or to pay off what remains, use
- * /partial-pay.
+ * on yet, booked on the payment date (as a sale when the invoice is booked
+ * when paid, against the receivable under fakturametoden). For part
+ * payments, or to pay off what remains, use /partial-pay.
  *
  * On an invoice with ROT or RUT "in full" means the customer's part: the
  * invoice minus the tax reduction.
@@ -16,11 +16,13 @@ import { z } from "zod";
 import { prisma } from "@/lib/db";
 import { invoiceAmounts, invoiceBalanceInclude } from "@/lib/invoices/balance";
 import { isoDate, parseIsoDate, stockholmToday } from "@/lib/invoices/dates";
-import { authOrNull, jsonError, postingErrorResponse, requestText, unauthorized } from "@/lib/invoices/http";
+import { accrualErrorResponse, authOrNull, jsonError, postingErrorResponse, requestText, unauthorized } from "@/lib/invoices/http";
 import { registerInvoicePayment } from "@/lib/invoices/payments";
 
 const payInvoiceSchema = z.object({
-  paymentDate: z.string().min(10).optional()
+  paymentDate: z.string().min(10).optional(),
+  /** Another currency: what reached the bank, in kronor. */
+  amountSek: z.number().positive().optional()
 });
 
 export const runtime = "nodejs";
@@ -72,11 +74,12 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
       businessId,
       invoiceId: invoice.id,
       amount: amounts.remainingAmount,
-      paymentDate
+      paymentDate,
+      amountSek: parsed.data.amountSek
     });
     return NextResponse.json({ invoiceId: invoice.id, transactionId: result.transaction.id });
   } catch (error) {
-    const mapped = postingErrorResponse(error, t);
+    const mapped = accrualErrorResponse(error, t) ?? postingErrorResponse(error, t);
     if (mapped) return mapped;
     return jsonError(error instanceof Error ? error.message : "Error", 500);
   }

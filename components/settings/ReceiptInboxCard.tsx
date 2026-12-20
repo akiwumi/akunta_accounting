@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type ReceiptInboxCardProps = {
@@ -12,6 +14,7 @@ type ReceiptInboxCardProps = {
 };
 
 export const ReceiptInboxCard = ({ locale, initialAddress, available }: ReceiptInboxCardProps) => {
+  const { canWrite } = useSessionInfo();
   const [address, setAddress] = useState(initialAddress);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -77,6 +80,16 @@ export const ReceiptInboxCard = ({ locale, initialAddress, available }: ReceiptI
       setCopied(false);
     }
   };
+
+  // Mail sent to the address is booked, so the address is for those who can book.
+  if (!canWrite) {
+    return (
+      <div className="stack">
+        <h2>{copy.title}</h2>
+        <ReadOnlyNote locale={locale} />
+      </div>
+    );
+  }
 
   return (
     <div className="stack">

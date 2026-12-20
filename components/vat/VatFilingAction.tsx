@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type VatFilingActionProps = {
@@ -14,6 +16,7 @@ type VatFilingActionProps = {
 
 export const VatFilingAction = ({ locale, periodKey, enabled }: VatFilingActionProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const [lock, setLock] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,6 +65,8 @@ export const VatFilingAction = ({ locale, periodKey, enabled }: VatFilingActionP
       setSaving(false);
     }
   };
+
+  if (!canWrite) return <ReadOnlyNote locale={locale} />;
 
   return (
     <div className="stack">

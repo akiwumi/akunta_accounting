@@ -8,7 +8,7 @@ import { invoiceAmounts, invoiceBalanceInclude } from "@/lib/invoices/balance";
 import { createInvoiceRecord, InvoiceInputError } from "@/lib/invoices/create";
 import { documentCustomerSchema, upsertDocumentCustomer } from "@/lib/invoices/customers";
 import { parseIsoDate, stockholmToday } from "@/lib/invoices/dates";
-import { requestText, rotRutErrorResponse } from "@/lib/invoices/http";
+import { accrualErrorResponse, postingErrorResponse, requestText, rotRutErrorResponse } from "@/lib/invoices/http";
 import { computeInvoiceStatus } from "@/lib/invoices/status";
 import { InvoiceVatModes } from "@/lib/invoices/types";
 
@@ -24,10 +24,20 @@ const invoiceItemSchema = z.object({
   rotRutHours: z.number().min(0).max(9999).nullable().optional()
 });
 
-/** The customer gets ROT or RUT: the type and the buyer's details. Checked in lib/invoices/rotrut.ts. */
+/** One buyer of several. */
+const rotRutBuyerSchema = z.object({
+  name: z.string().trim().max(120).optional(),
+  personnummer: z.string().trim().max(20),
+  share: z.number().min(0).max(100).optional(),
+  allowanceLeft: z.number().min(0).max(1_000_000).nullable().optional()
+});
+
+/** The customer gets ROT or RUT: the type and the buyers' details. Checked in lib/invoices/rotrut.ts. */
 const rotRutSchema = z.object({
   type: z.enum(["ROT", "RUT"]),
-  personnummer: z.string().trim().max(20),
+  /** One buyer. Left out when `buyers` is given. */
+  personnummer: z.string().trim().max(20).optional(),
+  buyers: z.array(rotRutBuyerSchema).min(1).max(6).optional(),
   housing: z.enum(["property", "apartment"]).optional(),
   propertyDesignation: z.string().trim().max(80).optional(),
   brfOrgNumber: z.string().trim().max(20).optional(),
@@ -62,7 +72,9 @@ const createInvoiceSchema = z.object({
   emailTo: z.string().trim().email().max(120).optional().or(z.literal("")),
   logoDataUrl: z.string().trim().max(1_500_000).optional(),
   signatureDataUrl: z.string().trim().max(1_500_000).optional(),
-  rotRut: rotRutSchema.optional()
+  rotRut: rotRutSchema.optional(),
+  /** Fakturametoden, another currency: the rate to SEK on the invoice date. Left out: fetched. */
+  fxRateToSek: z.number().positive().max(10_000).optional()
 });
 
 export const runtime = "nodejs";
@@ -193,7 +205,8 @@ export async function POST(request: Request) {
         logoDataUrl: payload.logoDataUrl,
         signatureDataUrl: payload.signatureDataUrl,
         emailTo: payload.emailTo || customer.email,
-        rotRut: payload.rotRut
+        rotRut: payload.rotRut,
+        fxRateToSek: payload.fxRateToSek
       });
     });
 
@@ -212,6 +225,7 @@ export async function POST(request: Request) {
         vatRate: asNumber(invoice.vatRate),
         currency: invoice.currency,
         status: invoice.status,
+        ledgerMethod: invoice.ledgerMethod,
         rotRutType: invoice.rotRutType,
         rotRutDeduction: invoice.rotRutDeduction === null ? null : asNumber(invoice.rotRutDeduction),
         items: invoice.items.map((item) => ({
@@ -231,8 +245,9 @@ export async function POST(request: Request) {
     if (error instanceof InvoiceInputError) {
       return NextResponse.json({ error: error.message }, { status: error.status });
     }
-    const rotRutProblem = rotRutErrorResponse(error, await requestText());
-    if (rotRutProblem) return rotRutProblem;
+    const t = await requestText();
+    const problem = rotRutErrorResponse(error, t) ?? accrualErrorResponse(error, t) ?? postingErrorResponse(error, t);
+    if (problem) return problem;
     if (error instanceof Error && error.message.includes("Unique constraint")) {
       return NextResponse.json({ error: "Invoice number already exists." }, { status: 409 });
     }

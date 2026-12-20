@@ -240,3 +240,15 @@ test("row level security is enabled on every table", async () => {
     SELECT tablename FROM pg_tables WHERE schemaname = 'public' AND NOT rowsecurity`;
   assert.deepEqual(open, []);
 });
+
+test("output VAT is booked on the BAS account for its rate", async () => {
+  const codesFor = async (rate: number) => {
+    const entry = await book({ txnDate: day("2035-02-01"), direction: TransactionDirections.INCOME, grossAmount: 1000, vatRate: rate });
+    const lines = await prisma.journalLine.findMany({ where: { transactionId: entry.id }, include: { account: true } });
+    return lines.filter((line) => line.account.code.startsWith("26")).map((line) => line.account.code);
+  };
+  assert.deepEqual(await codesFor(0.25), ["2610"]);
+  assert.deepEqual(await codesFor(0.12), ["2620"]);
+  assert.deepEqual(await codesFor(0.06), ["2630"]);
+  assert.deepEqual(await codesFor(0), []);
+});

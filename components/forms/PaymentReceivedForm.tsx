@@ -2,6 +2,8 @@
 
 import { useState } from "react";
 
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type PaymentReceivedResponse = {
@@ -16,6 +18,7 @@ type PaymentReceivedResponse = {
 const todayIso = () => new Date().toISOString().slice(0, 10);
 
 export const PaymentReceivedForm = ({ locale }: { locale: Locale }) => {
+  const { canWrite } = useSessionInfo();
   const copy =
     locale === "sv"
       ? {
@@ -114,6 +117,8 @@ export const PaymentReceivedForm = ({ locale }: { locale: Locale }) => {
       setSubmitting(false);
     }
   };
+
+  if (!canWrite) return <ReadOnlyNote locale={locale} />;
 
   return (
     <form className="stack" onSubmit={onSubmit}>

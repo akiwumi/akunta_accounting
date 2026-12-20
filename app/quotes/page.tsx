@@ -4,7 +4,7 @@ import Link from "next/link";
 
 import { QuoteActions } from "@/components/quotes/QuoteActions";
 import { asNumber } from "@/lib/accounting/math";
-import { ensureBusiness } from "@/lib/data/business";
+import { ensureBusiness, getBusinessAccess } from "@/lib/data/business";
 import { formatMoney } from "@/lib/data/format";
 import { prisma } from "@/lib/db";
 import { getRequestLocale } from "@/lib/i18n/locale";
@@ -22,6 +22,7 @@ export default async function QuotesPage(props: QuotesPageProps) {
   const sv = locale === "sv";
   const numberLocale = sv ? "sv-SE" : "en-GB";
   const business = await ensureBusiness();
+  const { canWrite } = await getBusinessAccess();
   const today = stockholmToday();
   const query = searchParams?.q?.trim() ?? "";
   const statusFilter = searchParams?.status ?? "";
@@ -108,11 +109,13 @@ export default async function QuotesPage(props: QuotesPageProps) {
           <p className="label">{copy.accepted}</p>
           <p className="kpi">{formatMoney(sumOf("ACCEPTED"), business.baseCurrency, numberLocale)}</p>
         </article>
-        <article className="card">
-          <Link className="button" href="/quotes/new">
-            {copy.newQuote}
-          </Link>
-        </article>
+        {canWrite ? (
+          <article className="card">
+            <Link className="button" href="/quotes/new">
+              {copy.newQuote}
+            </Link>
+          </article>
+        ) : null}
       </div>
 
       <article className="card">
@@ -140,11 +143,13 @@ export default async function QuotesPage(props: QuotesPageProps) {
         {rows.length === 0 ? (
           <div className="stack">
             <p className="note">{all.length === 0 && !query ? copy.empty : copy.noMatch}</p>
-            <div className="row">
-              <Link className="button" href="/quotes/new">
-                {copy.newQuote}
-              </Link>
-            </div>
+            {canWrite ? (
+              <div className="row">
+                <Link className="button" href="/quotes/new">
+                  {copy.newQuote}
+                </Link>
+              </div>
+            ) : null}
           </div>
         ) : (
           <div className="tableWrap">

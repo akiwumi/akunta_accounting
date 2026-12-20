@@ -3,6 +3,7 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type ReceiptReviewActionsProps = {
@@ -13,6 +14,7 @@ type ReceiptReviewActionsProps = {
 
 export const ReceiptReviewActions = ({ receiptId, needsReview, locale }: ReceiptReviewActionsProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -49,6 +51,8 @@ export const ReceiptReviewActions = ({ receiptId, needsReview, locale }: Receipt
       setLoading(false);
     }
   };
+
+  if (!canWrite) return null;
 
   return (
     <div className="stack">

@@ -29,25 +29,23 @@ After upload, the receipt appears in the Review queue if confidence is below 80%
   },
   {
     slug: "import-bank-csv",
-    title: "Importing bank transactions via CSV",
-    excerpt: "Download your bank's CSV export and import it to create bookkeeping entries automatically.",
+    title: "Importing and reconciling your bank statement",
+    excerpt: "Import your bank's statement, then match or book each line until the bank and the books agree.",
     category: "Bank & Transactions",
     body: `Most Swedish banks let you export transactions as a CSV file from their online banking portal.
 
 **Supported formats**
-Akunta's CSV importer handles SEB, Handelsbanken, Nordea, Swedbank, and generic CSV files with date/description/amount columns.
+CSV, tab-separated and Excel exports from Swedbank, SEB, Handelsbanken, Nordea, Danske Bank, Länsförsäkringar, Skandia and ICA Banken, other files with date, text and amount columns, and the ISO 20022 camt.053 statement file.
 
-**How to import**
-1. Download the CSV from your bank (usually under "Transactions" → "Export").
-2. Go to **Bank CSV** in Akunta's sidebar.
-3. Select your file and click **Import**.
-4. Akunta creates a transaction and journal entry for each row.
+**How it works**
+1. Download the statement from your bank (usually under "Transactions" then "Export").
+2. Go to **Bank** in Akunta and import the file. Nothing is booked yet.
+3. For each line Akunta suggests what it belongs to: an entry already in the books, an unpaid invoice or a receipt. Accept with one click.
+4. A line with no match is booked from the line itself by choosing what it was, for example a bank fee or a purchase. Akunta remembers the choice for the next line from the same payee.
+5. Enter the closing balance from the statement. Akunta compares it with account 1930 and explains any difference.
 
-**Duplicate detection**
-Akunta checks for existing transactions on the same date with the same amount to avoid double-posting. If a duplicate is detected, the row is skipped and flagged in the import report.
-
-**Reconciliation**
-After import, open **Reconciliation** to match bank lines against existing transactions and mark them as reconciled.`
+**Importing the same file twice**
+Lines already imported are recognised and skipped, so an overlapping statement only adds the new lines.`
   },
   {
     slug: "generate-vat-report",

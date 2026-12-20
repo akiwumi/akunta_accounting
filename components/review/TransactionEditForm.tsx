@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useState } from "react";
 
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type TransactionEditFormProps = {
@@ -17,6 +19,7 @@ type TransactionEditFormProps = {
 
 export const TransactionEditForm = ({ transactionId, locale, initial }: TransactionEditFormProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const copy =
     locale === "sv"
       ? {
@@ -74,6 +77,8 @@ export const TransactionEditForm = ({ transactionId, locale, initial }: Transact
       setSaving(false);
     }
   };
+
+  if (!canWrite) return <ReadOnlyNote locale={locale} />;
 
   return (
     <form className="stack" onSubmit={onSubmit}>

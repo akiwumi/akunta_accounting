@@ -11,7 +11,14 @@ import { computeInvoiceStatus, invoiceStatusLabel, invoiceStatusTone } from "@/l
 
 export type InvoiceWithBalance = Prisma.InvoiceGetPayload<{ include: typeof invoiceBalanceInclude }>;
 
-export const toInvoiceRow = (invoice: InvoiceWithBalance, today: Date, locale: "sv" | "en", accrual = false) => {
+/**
+ * `businessAccrual` is kept for callers that pass the business's method; the
+ * row follows the invoice's own method (Invoice.ledgerMethod), which a later
+ * change of method does not touch.
+ */
+export const toInvoiceRow = (invoice: InvoiceWithBalance, today: Date, locale: "sv" | "en", businessAccrual = false) => {
+  void businessAccrual;
+  const accrual = invoice.ledgerMethod === "fakturametoden";
   const amounts = invoiceAmounts(invoice);
   const status = computeInvoiceStatus({
     status: invoice.status,
@@ -39,6 +46,8 @@ export const toInvoiceRow = (invoice: InvoiceWithBalance, today: Date, locale: "
     dueDate: invoice.dueDate ? invoice.dueDate.toISOString() : null,
     reminderCount: invoice.reminderCount,
     pendingRefund: amounts.pendingRefund,
+    writtenOffAmount: amounts.writtenOffAmount,
+    overpaidAmount: amounts.overpaidAmount,
     accrual,
     /** ROT/RUT: Skatteverket's part and where the request stands. Null on other invoices. */
     rotRut: isRotRutType(invoice.rotRutType)

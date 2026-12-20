@@ -3,9 +3,10 @@ export const dynamic = "force-dynamic";
 import Link from "next/link";
 
 import { JournalWorkspace } from "@/components/journal/JournalWorkspace";
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
 import { listRecentJournalEntries } from "@/lib/accounting/journal";
 import { asNumber } from "@/lib/accounting/math";
-import { ensureBusiness } from "@/lib/data/business";
+import { ensureBusiness, getBusinessAccess } from "@/lib/data/business";
 import { formatMoney } from "@/lib/data/format";
 import { prisma } from "@/lib/db";
 import { getRequestLocale } from "@/lib/i18n/locale";
@@ -51,6 +52,7 @@ export default async function JournalPage() {
       };
 
   const business = await ensureBusiness();
+  const { canWrite } = await getBusinessAccess();
   const [accounts, recent] = await Promise.all([
     prisma.account.findMany({
       where: { businessId: business.id, isActive: true },
@@ -78,15 +80,21 @@ export default async function JournalPage() {
       <h1 className="title">{copy.title}</h1>
       <p className="subtitle">{copy.subtitle}</p>
 
-      <JournalWorkspace
-        locale={locale}
-        accounts={accounts}
-        today={today}
-        defaultYear={defaultYear}
-        years={years}
-        defaultVatPeriodEnd={defaultVatPeriodEnd}
-        cashMethod={business.bookkeepingMethod === "kontantmetoden"}
-      />
+      {canWrite ? (
+        <JournalWorkspace
+          locale={locale}
+          accounts={accounts}
+          today={today}
+          defaultYear={defaultYear}
+          years={years}
+          defaultVatPeriodEnd={defaultVatPeriodEnd}
+          cashMethod={business.bookkeepingMethod === "kontantmetoden"}
+        />
+      ) : (
+        <article className="card" style={{ padding: 24 }}>
+          <ReadOnlyNote locale={locale} />
+        </article>
+      )}
 
       <article className="card stack" id="recent-entries" style={{ padding: 24 }}>
         <div className="stack" style={{ gap: 4 }}>

@@ -3,9 +3,10 @@ export const dynamic = "force-dynamic";
 import Link from "next/link";
 
 import { PaymentReceivedForm } from "@/components/forms/PaymentReceivedForm";
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
 import { SectionExportBar } from "@/components/layout/SectionExportBar";
 import { asNumber } from "@/lib/accounting/math";
-import { ensureBusiness } from "@/lib/data/business";
+import { ensureBusiness, getBusinessAccess } from "@/lib/data/business";
 import { formatMoney } from "@/lib/data/format";
 import { prisma } from "@/lib/db";
 import { getRequestLocale } from "@/lib/i18n/locale";
@@ -51,6 +52,7 @@ export default async function TransactionsPage() {
   const numberLocale = locale === "sv" ? "sv-SE" : "en-GB";
 
   const business = await ensureBusiness();
+  const { canWrite } = await getBusinessAccess();
   const transactions = await prisma.transaction.findMany({
     where: { businessId: business.id },
     include: {
@@ -70,10 +72,16 @@ export default async function TransactionsPage() {
       <p className="subtitle">{copy.subtitle}</p>
       <SectionExportBar locale={locale} section="transactions" />
 
-      <article className="card" id="add-payment">
-        <h2>{copy.addPayment}</h2>
-        <PaymentReceivedForm locale={locale} />
-      </article>
+      {canWrite ? (
+        <article className="card" id="add-payment">
+          <h2>{copy.addPayment}</h2>
+          <PaymentReceivedForm locale={locale} />
+        </article>
+      ) : (
+        <article className="card" id="add-payment">
+          <ReadOnlyNote locale={locale} />
+        </article>
+      )}
 
       <article className="card" id="transaction-list">
         <div className="tableWrap">

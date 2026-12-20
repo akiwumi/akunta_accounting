@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { useRef, useState } from "react";
 
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type Preview = {
@@ -41,6 +43,7 @@ type ApiResponse = { preview?: Preview; result?: Result; error?: string };
 type Stage = "idle" | "reading" | "preview" | "importing" | "done";
 
 export const SieImportCard = ({ locale }: { locale: Locale }) => {
+  const { canWrite } = useSessionInfo();
   const sv = locale === "sv";
   const copy = sv
     ? {
@@ -252,6 +255,15 @@ export const SieImportCard = ({ locale }: { locale: Locale }) => {
     Number(value).toLocaleString(numberLocale, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const mainYear = preview?.fiscalYears.find((year) => year.index === 0) ?? null;
   const busy = stage === "reading" || stage === "importing";
+
+  if (!canWrite) {
+    return (
+      <div className="stack">
+        <h2>{copy.title}</h2>
+        <ReadOnlyNote locale={locale} />
+      </div>
+    );
+  }
 
   return (
     <div className="stack">

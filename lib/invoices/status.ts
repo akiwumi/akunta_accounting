@@ -15,6 +15,7 @@ export type InvoiceStatusKind =
   | "PARTLY_PAID"
   | "PAID"
   | "CREDITED"
+  | "WRITTEN_OFF"
   | "VOID";
 
 export type InvoiceStatusInput = {
@@ -24,6 +25,8 @@ export type InvoiceStatusInput = {
   creditedAmount: number;
   /** ROT/RUT: the part Skatteverket pays, which the customer never owes. */
   skatteverketAmount?: number;
+  /** Konstaterad kundförlust: written off, no longer owed. */
+  writtenOffAmount?: number;
   dueDate: Date | null;
   sentAt: Date | null;
   today: Date;
@@ -41,20 +44,27 @@ export type InvoiceStatus = {
 
 const CENT = 0.005;
 
-export const invoiceRemaining = (grossAmount: number, paidAmount: number, creditedAmount: number, skatteverketAmount = 0) =>
-  Math.max(0, round2(grossAmount - skatteverketAmount - paidAmount - creditedAmount));
+export const invoiceRemaining = (
+  grossAmount: number,
+  paidAmount: number,
+  creditedAmount: number,
+  skatteverketAmount = 0,
+  writtenOffAmount = 0
+) => Math.max(0, round2(grossAmount - skatteverketAmount - writtenOffAmount - paidAmount - creditedAmount));
 
 export const computeInvoiceStatus = (input: InvoiceStatusInput): InvoiceStatus => {
   const remaining = invoiceRemaining(
     input.grossAmount,
     input.paidAmount,
     input.creditedAmount,
-    input.skatteverketAmount ?? 0
+    input.skatteverketAmount ?? 0,
+    input.writtenOffAmount ?? 0
   );
 
   if (input.status === "VOID") return { kind: "VOID", remaining: 0, days: 0, overdue: false };
 
   if (remaining < CENT) {
+    if ((input.writtenOffAmount ?? 0) > 0) return { kind: "WRITTEN_OFF", remaining: 0, days: 0, overdue: false };
     const fullyCredited = input.creditedAmount > 0 && input.creditedAmount >= input.grossAmount - CENT;
     return { kind: fullyCredited ? "CREDITED" : "PAID", remaining: 0, days: 0, overdue: false };
   }
@@ -100,8 +110,10 @@ export const invoiceStatusLabel = (status: InvoiceStatus, locale: "sv" | "en"): 
       return sv ? "Betald" : "Paid";
     case "CREDITED":
       return sv ? "Krediterad" : "Credited";
+    case "WRITTEN_OFF":
+      return sv ? "Kundförlust, avskriven" : "Written off as a bad debt";
     case "VOID":
-      return sv ? "Makulerad" : "Void";
+      return sv ? "Makulerad" : "Cancelled";
   }
 };
 

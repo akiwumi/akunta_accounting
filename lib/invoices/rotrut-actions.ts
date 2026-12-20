@@ -16,9 +16,13 @@
  * https://www.skatteverket.se/foretag/skatterochavdrag/rotochrut/safungerarrotavdraget.4.2ef18e6a125660db8b080002709.html
  * Bokio books the payout the same way (bank against sales and output VAT):
  * https://www.bokio.se/hjalp/fakturera-kunder/rot-och-rut/bokfor-rot-rut-utbetalning-fran-skatteverket/
- * Under fakturametoden the whole invoice is booked at issue, with
- * Skatteverket's part on 1513 Kundfordringar - delad faktura. The accrual
- * invoice flow in this app is not complete, so ROT/RUT is refused there.
+ * Fakturametoden (Invoice.ledgerMethod "fakturametoden"): the whole invoice,
+ * VAT included, is booked when issued, with Skatteverket's part on 1513
+ * Kundfordringar - delad faktura (BAS). The customer's payments clear 1510,
+ * and the payout clears 1513: bank against 1513 on what arrived, and a part
+ * Skatteverket refused moves from 1513 to the customer on 1510
+ * (lib/invoices/accrual.ts). The method is the invoice's own, so an invoice
+ * from before a change of method is still booked the way it started.
  *
  * If Skatteverket pays less than requested (the customer's yearly allowance
  * was used up), only what arrived is booked, and the difference becomes the
@@ -30,13 +34,14 @@ import { type Prisma, type PrismaClient } from "@prisma/client";
 import { voidTransaction } from "@/lib/accounting/ledger";
 import { asNumber, round2 } from "@/lib/accounting/math";
 import { createCashMethodTransaction } from "@/lib/accounting/posting";
+import { bookRotRutPayoutAccrual, isAccrualInvoice } from "@/lib/invoices/accrual";
 import { EntrySources, TransactionDirections } from "@/lib/domain/enums";
 import { invoiceAmounts, storedStatusFor } from "@/lib/invoices/balance";
 import {
-  buildRotRutCase,
+  buildRotRutCases,
   buildRotRutRequestXml,
   isRotRutType,
-  maskPersonnummer,
+  maskRotRutBuyers,
   parseRotRutDetails,
   type RotRutCase,
   rotRutDeadline,
@@ -64,7 +69,8 @@ const rotRutInclude = {
 type RotRutInvoice = Prisma.InvoiceGetPayload<{ include: typeof rotRutInclude }>;
 
 const lastPaymentDate = (invoice: RotRutInvoice) => {
-  const active = invoice.payments.filter((payment) => !payment.transaction?.voidedAt);
+  // A refund of an overpayment is a negative payment: not the day the customer paid.
+  const active = invoice.payments.filter((payment) => !payment.transaction?.voidedAt && Number(payment.amount) > 0);
   return active.length > 0 ? active[active.length - 1].paymentDate : null;
 };
 
@@ -81,11 +87,12 @@ const stageOf = (invoice: RotRutInvoice) => {
   return { amounts, stage };
 };
 
-const caseOf = (invoice: RotRutInvoice): RotRutCase | null => {
-  const details = parseRotRutDetails(invoice.rotRutDetailsJson);
+/** The cases of one invoice for the request: one per buyer. Empty until the customer has paid. */
+const casesOf = (invoice: RotRutInvoice): RotRutCase[] => {
+  const details = parseRotRutDetails(invoice.rotRutDetailsJson, invoice.rotRutDeduction);
   const paymentDate = lastPaymentDate(invoice);
-  if (!isRotRutType(invoice.rotRutType) || !details || !paymentDate) return null;
-  return buildRotRutCase({
+  if (!isRotRutType(invoice.rotRutType) || !details || !paymentDate) return [];
+  return buildRotRutCases({
     type: invoice.rotRutType,
     invoiceNumber: invoice.invoiceNumber,
     details,
@@ -100,12 +107,60 @@ const caseOf = (invoice: RotRutInvoice): RotRutCase | null => {
   });
 };
 
+/**
+ * What has been requested for each person on this business's ROT/RUT
+ * invoices dated in `year`, in whole kronor, ROT and RUT apart. Cancelled and
+ * credited invoices do not count; after a payout, what Skatteverket paid
+ * counts instead of what was requested. Akunta cannot see what the person
+ * got through other businesses: the buyer's own figure (allowanceLeft) covers
+ * that.
+ */
+export const loadRotRutUsage = async (
+  db: PrismaClient | Prisma.TransactionClient,
+  input: { businessId: string; year: number; personnummer: string[]; excludeInvoiceId?: string }
+) => {
+  const usage = new Map<string, { rot: number; rut: number }>(input.personnummer.map((value) => [value, { rot: 0, rut: 0 }]));
+  if (input.personnummer.length === 0) return usage;
+  const invoices = await db.invoice.findMany({
+    where: {
+      businessId: input.businessId,
+      rotRutType: { not: null },
+      status: { not: "VOID" },
+      issueDate: { gte: new Date(Date.UTC(input.year, 0, 1)), lt: new Date(Date.UTC(input.year + 1, 0, 1)) },
+      ...(input.excludeInvoiceId ? { id: { not: input.excludeInvoiceId } } : {})
+    },
+    select: {
+      rotRutType: true,
+      rotRutDeduction: true,
+      rotRutDetailsJson: true,
+      rotRutPaidOutAt: true,
+      creditNotes: { select: { id: true } }
+    }
+  });
+  for (const invoice of invoices) {
+    if (!invoice.rotRutPaidOutAt && invoice.creditNotes.length > 0) continue;
+    const details = parseRotRutDetails(invoice.rotRutDetailsJson, invoice.rotRutDeduction);
+    if (!details) continue;
+    const total = asNumber(invoice.rotRutDeduction ?? 0);
+    const scale = invoice.rotRutPaidOutAt && total > 0 ? Math.min(1, (details.payoutAmount ?? total) / total) : 1;
+    for (const buyer of details.buyers) {
+      const row = usage.get(buyer.personnummer);
+      if (!row) continue;
+      const amount = Math.floor(buyer.deduction * scale + 1e-9);
+      if (invoice.rotRutType === "ROT") row.rot += amount;
+      else row.rut += amount;
+    }
+  }
+  return usage;
+};
+
 export type RotRutQueueRow = {
   id: string;
   invoiceNumber: string;
   customerName: string;
-  /** Masked: the full number is only in the request file and on the invoice. */
+  /** Masked, one per buyer: the full numbers are only in the request file and on the invoice. */
   buyer: string;
+  buyerCount: number;
   type: RotRutType;
   stage: RotRutStage;
   deduction: number;
@@ -144,7 +199,8 @@ export const loadRotRutQueue = async (
       id: invoice.id,
       invoiceNumber: invoice.invoiceNumber,
       customerName: invoice.customerName,
-      buyer: maskPersonnummer(parseRotRutDetails(invoice.rotRutDetailsJson)?.personnummer),
+      buyer: maskRotRutBuyers(parseRotRutDetails(invoice.rotRutDetailsJson, invoice.rotRutDeduction)),
+      buyerCount: parseRotRutDetails(invoice.rotRutDetailsJson, invoice.rotRutDeduction)?.buyers.length ?? 1,
       type: invoice.rotRutType,
       stage,
       deduction: asNumber(invoice.rotRutDeduction ?? 0),
@@ -164,13 +220,20 @@ export const loadRotRutQueue = async (
 /**
  * The cases for one request file: one invoice, or every invoice of one type
  * and payment year that is ready. Invoices already marked as sent are only
- * included when asked for by id (to download the same file again).
+ * included when asked for by id (to download the same file again). Each
+ * invoice gives one case per buyer.
  */
 export const loadRotRutCases = async (
   db: PrismaClient | Prisma.TransactionClient,
   input: { businessId: string; today: Date } & ({ invoiceId: string } | { type: RotRutType; year: number })
-): Promise<{ type: RotRutType; cases: RotRutCase[]; invoiceIds: string[] }> => {
+): Promise<{ type: RotRutType; cases: RotRutCase[]; invoiceIds: string[]; groups: { invoiceId: string; cases: RotRutCase[] }[] }> => {
   const queue = await loadRotRutQueue(db, input);
+  const result = (type: RotRutType, groups: { invoiceId: string; cases: RotRutCase[] }[]) => ({
+    type,
+    groups,
+    cases: groups.flatMap((group) => group.cases),
+    invoiceIds: groups.map((group) => group.invoiceId)
+  });
   if ("invoiceId" in input) {
     const row = queue.rows.find((item) => item.id === input.invoiceId);
     const invoice = queue.invoices.get(input.invoiceId);
@@ -182,24 +245,39 @@ export const loadRotRutCases = async (
       throw new RotRutError(exists ? (exists.rotRutType ? "not_ready" : "not_rot_rut") : "not_found", exists ? 409 : 404);
     }
     if (row.stage === "awaiting_customer") throw new RotRutError("customer_unpaid", 409);
-    const single = caseOf(invoice);
-    if (!single) throw new RotRutError("not_ready", 409);
-    return { type: row.type, cases: [single], invoiceIds: [row.id] };
+    const cases = casesOf(invoice);
+    if (cases.length === 0) throw new RotRutError("not_ready", 409);
+    return result(row.type, [{ invoiceId: row.id, cases }]);
   }
 
   const ready = queue.rows.filter(
     (row) => row.stage === "ready" && row.type === input.type && row.paymentYear === input.year
   );
-  const cases: RotRutCase[] = [];
-  const invoiceIds: string[] = [];
+  const groups: { invoiceId: string; cases: RotRutCase[] }[] = [];
   for (const row of ready) {
-    const item = caseOf(queue.invoices.get(row.id) as RotRutInvoice);
-    if (!item) continue;
-    cases.push(item);
-    invoiceIds.push(row.id);
+    const cases = casesOf(queue.invoices.get(row.id) as RotRutInvoice);
+    if (cases.length > 0) groups.push({ invoiceId: row.id, cases });
   }
-  if (cases.length === 0) throw new RotRutError("nothing_ready", 409);
-  return { type: input.type, cases, invoiceIds };
+  if (groups.length === 0) throw new RotRutError("nothing_ready", 409);
+  return result(input.type, groups);
+};
+
+/** Invoices packed into files of at most 100 cases, never splitting one invoice's buyers over two files. */
+const packIntoParts = (groups: { invoiceId: string; cases: RotRutCase[] }[]) => {
+  const parts: { invoiceId: string; cases: RotRutCase[] }[][] = [];
+  let current: { invoiceId: string; cases: RotRutCase[] }[] = [];
+  let count = 0;
+  for (const group of groups) {
+    if (count + group.cases.length > ROT_RUT_MAX_CASES_PER_FILE && current.length > 0) {
+      parts.push(current);
+      current = [];
+      count = 0;
+    }
+    current.push(group);
+    count += group.cases.length;
+  }
+  if (current.length > 0) parts.push(current);
+  return parts;
 };
 
 /**
@@ -217,24 +295,23 @@ export const buildRotRutRequestFile = async (
   const performer = toTwelveDigitId(business?.personnummer, input.today) ?? toTwelveDigitId(business?.invoiceSenderOrgNumber, input.today);
   if (!performer) throw new RotRutError("performer_id", 409);
 
-  const { type, cases, invoiceIds } = await loadRotRutCases(db, input);
-  const part = Math.max(1, Math.trunc(input.part ?? 1));
-  const from = (part - 1) * ROT_RUT_MAX_CASES_PER_FILE;
-  const slice = cases.slice(from, from + ROT_RUT_MAX_CASES_PER_FILE);
+  const { type, groups } = await loadRotRutCases(db, input);
+  const parts = packIntoParts(groups);
+  const part = Math.min(parts.length, Math.max(1, Math.trunc(input.part ?? 1)));
+  const slice = parts[part - 1];
   const day = input.today.toISOString().slice(0, 10);
   const xml = buildRotRutRequestXml({
     version: rotRutSchemaVersionFor(input.today),
     type,
     name: `${type} ${day}`,
     performer,
-    cases: slice
+    cases: slice.flatMap((group) => group.cases)
   });
-  const parts = Math.ceil(cases.length / ROT_RUT_MAX_CASES_PER_FILE);
   return {
     xml,
-    fileName: `${type.toLowerCase()}-begaran-${day}${parts > 1 ? `-del-${part}` : ""}.xml`,
-    invoiceIds: invoiceIds.slice(from, from + ROT_RUT_MAX_CASES_PER_FILE),
-    parts
+    fileName: `${type.toLowerCase()}-begaran-${day}${parts.length > 1 ? `-del-${part}` : ""}.xml`,
+    invoiceIds: slice.map((group) => group.invoiceId),
+    parts: parts.length
   };
 };
 
@@ -286,7 +363,6 @@ export const registerRotRutPayout = async (
   input: { businessId: string; invoiceId: string; paidOn: Date; amount: number; newDueDate?: Date | null; today?: Date }
 ) => {
   const invoice = await loadOne(db, input.businessId, input.invoiceId);
-  if (invoice.business.bookkeepingMethod === "fakturametoden") throw new RotRutError("accrual", 409);
   if (invoice.rotRutPaidOutAt) throw new RotRutError("already_paid_out", 409);
   const { amounts, stage } = stageOf(invoice);
   if (stage === "cancelled") throw new RotRutError(invoice.status === "VOID" ? "void" : "credited", 409);
@@ -300,6 +376,34 @@ export const registerRotRutPayout = async (
     throw new RotRutError("payout_date");
   }
 
+  const shortfall = round2(deduction - amount);
+  const details = parseRotRutDetails(invoice.rotRutDetailsJson, invoice.rotRutDeduction);
+  const status = storedStatusFor({ ...amounts, skatteverketAmount: amount });
+  const data = {
+    rotRutPaidOutAt: input.paidOn,
+    rotRutRequestedAt: invoice.rotRutRequestedAt ?? input.paidOn,
+    rotRutDetailsJson: JSON.stringify({ ...details, payoutAmount: amount }),
+    status,
+    ...(status === "PAID" ? {} : { paidAt: null }),
+    ...(shortfall > 0 && input.newDueDate ? { dueDate: input.newDueDate } : {})
+  };
+
+  // Fakturametoden: income and VAT were booked at issue. The payout clears Skatteverket's receivable.
+  if (isAccrualInvoice(invoice)) {
+    return db.$transaction(async (tx) => {
+      const transaction = await bookRotRutPayoutAccrual(tx, {
+        invoice: { ...invoice, rotRutType: invoice.rotRutType as string },
+        amount,
+        shortfall,
+        paidOn: input.paidOn,
+        locale: invoice.business.locale
+      });
+      await tx.invoice.update({ where: { id: invoice.id }, data: { ...data, rotRutPayoutTransactionId: transaction.id } });
+      return { transaction, amount, shortfall, status };
+    });
+  }
+
+  // Kontantmetoden: what arrived is income, with its VAT, on the day it arrived.
   const word = invoice.rotRutType === "ROT" ? "Rot" : "Rut";
   const transaction =
     amount > 0
@@ -319,21 +423,9 @@ export const registerRotRutPayout = async (
           incomeAccountCode: "3001"
         })
       : null;
-
-  const shortfall = round2(deduction - amount);
-  const details = parseRotRutDetails(invoice.rotRutDetailsJson);
-  const status = storedStatusFor({ ...amounts, skatteverketAmount: amount });
   await db.invoice.update({
     where: { id: invoice.id },
-    data: {
-      rotRutPaidOutAt: input.paidOn,
-      rotRutRequestedAt: invoice.rotRutRequestedAt ?? input.paidOn,
-      rotRutPayoutTransactionId: transaction?.id ?? null,
-      rotRutDetailsJson: JSON.stringify({ ...details, payoutAmount: amount }),
-      status,
-      ...(status === "PAID" ? {} : { paidAt: null }),
-      ...(shortfall > 0 && input.newDueDate ? { dueDate: input.newDueDate } : {})
-    }
+    data: { ...data, rotRutPayoutTransactionId: transaction?.id ?? null }
   });
 
   return { transaction, amount, shortfall, status };
@@ -368,7 +460,7 @@ export const undoRotRutPayout = async (
       reversalVerificationNumber = reversal.verificationNumber;
     }
 
-    const details = parseRotRutDetails(invoice.rotRutDetailsJson);
+    const details = parseRotRutDetails(invoice.rotRutDetailsJson, invoice.rotRutDeduction);
     if (details) delete details.payoutAmount;
     const status = storedStatusFor({ ...amounts, skatteverketAmount: deduction });
     await tx.invoice.update({

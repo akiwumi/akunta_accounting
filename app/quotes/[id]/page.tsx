@@ -6,7 +6,7 @@ import { notFound } from "next/navigation";
 import { emptyCustomer, itemsToDrafts } from "@/lib/invoices/drafts";
 import { QuoteActions } from "@/components/quotes/QuoteActions";
 import { QuoteForm } from "@/components/quotes/QuoteForm";
-import { ensureBusiness } from "@/lib/data/business";
+import { ensureBusiness, getBusinessAccess } from "@/lib/data/business";
 import { formatMoney } from "@/lib/data/format";
 import { prisma } from "@/lib/db";
 import { getRequestLocale } from "@/lib/i18n/locale";
@@ -21,6 +21,7 @@ export default async function QuotePage(props: QuotePageProps) {
   const sv = locale === "sv";
   const numberLocale = sv ? "sv-SE" : "en-GB";
   const business = await ensureBusiness();
+  const { canWrite } = await getBusinessAccess();
 
   const quote = await loadQuoteForOutput(prisma, { businessId: business.id, quoteId: id });
   if (!quote) notFound();
@@ -49,7 +50,8 @@ export default async function QuotePage(props: QuotePageProps) {
   ]);
 
   const status = effectiveQuoteStatus(quote, stockholmToday());
-  const editable = canEditQuote(quote.status);
+  // A read-only member gets the lines as a table instead of the editor.
+  const editable = canWrite && canEditQuote(quote.status);
   const money = (value: number) => formatMoney(value, quote.currency, numberLocale);
 
   const copy = sv

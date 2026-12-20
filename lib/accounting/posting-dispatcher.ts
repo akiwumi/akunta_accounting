@@ -49,9 +49,14 @@ export const createTransaction = async (input: CreateTransactionInput) => {
 };
 
 /**
- * Refund to a customer. Under kontantmetoden it is booked as negative sales.
- * Under fakturametoden the previous posting is kept until the accrual invoice
- * flow is rebuilt (invoices are not yet booked at issue there).
+ * Money paid back to a customer on an invoice that was booked when it was
+ * paid (kontantmetoden, or an invoice from before the business moved to
+ * fakturametoden): negative sales and output VAT against the bank, whatever
+ * method the business uses today.
+ *
+ * An invoice booked when issued (Invoice.ledgerMethod "fakturametoden") never
+ * comes here: its credit note reverses the receivable and the refund only
+ * moves money (lib/invoices/accrual.ts).
  */
 export const createSalesRefund = async (input: {
   businessId: string;
@@ -62,22 +67,4 @@ export const createSalesRefund = async (input: {
   source: EntrySource;
   reference?: string;
   currency?: string;
-}) => {
-  const business = await prisma.business.findUnique({
-    where: { id: input.businessId },
-    select: { bookkeepingMethod: true }
-  });
-
-  if (business?.bookkeepingMethod === "fakturametoden") {
-    const netAmount = input.vatRate > 0 ? Math.round((input.grossAmount / (1 + input.vatRate)) * 100) / 100 : input.grossAmount;
-    return createTransaction({
-      ...input,
-      direction: "EXPENSE",
-      netAmount,
-      vatAmount: Math.round((input.grossAmount - netAmount) * 100) / 100,
-      expenseAccountCode: "3001"
-    });
-  }
-
-  return createSalesRefundTransaction(input);
-};
+}) => createSalesRefundTransaction(input);

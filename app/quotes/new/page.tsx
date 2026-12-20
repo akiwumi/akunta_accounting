@@ -3,8 +3,9 @@ export const dynamic = "force-dynamic";
 import Link from "next/link";
 
 import { customerFromOption } from "@/lib/invoices/drafts";
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
 import { QuoteForm } from "@/components/quotes/QuoteForm";
-import { ensureBusiness } from "@/lib/data/business";
+import { ensureBusiness, getBusinessAccess } from "@/lib/data/business";
 import { prisma } from "@/lib/db";
 import { getRequestLocale } from "@/lib/i18n/locale";
 import { formatInvoiceNumber } from "@/lib/invoices/numbering";
@@ -17,6 +18,7 @@ export default async function NewQuotePage(props: NewQuotePageProps) {
   const locale = await getRequestLocale();
   const sv = locale === "sv";
   const business = await ensureBusiness();
+  const { canWrite } = await getBusinessAccess();
 
   const customers = await prisma.customer.findMany({
     where: { businessId: business.id },
@@ -56,13 +58,17 @@ export default async function NewQuotePage(props: NewQuotePageProps) {
           : `Gets number ${nextNumber} when you save. A quote is not booked and can be changed until it has become an invoice.`}
       </p>
       <article className="card">
-        <QuoteForm
-          locale={locale}
-          customers={customers}
-          vatRegistered={business.vatRegistered}
-          defaultCurrency={business.baseCurrency}
-          prefillCustomer={prefill ? customerFromOption(prefill) : null}
-        />
+        {canWrite ? (
+          <QuoteForm
+            locale={locale}
+            customers={customers}
+            vatRegistered={business.vatRegistered}
+            defaultCurrency={business.baseCurrency}
+            prefillCustomer={prefill ? customerFromOption(prefill) : null}
+          />
+        ) : (
+          <ReadOnlyNote locale={locale} />
+        )}
       </article>
     </section>
   );

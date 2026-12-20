@@ -3,6 +3,8 @@
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 
+import { ReadOnlyNote } from "@/components/layout/ReadOnlyNote";
+import { useSessionInfo } from "@/components/layout/SessionContext";
 import { type Locale } from "@/lib/i18n/locale";
 
 type ReceiptEditFormProps = {
@@ -30,6 +32,7 @@ type ReceiptEditFormProps = {
 
 export const ReceiptEditForm = ({ receiptId, locale, initial }: ReceiptEditFormProps) => {
   const router = useRouter();
+  const { canWrite } = useSessionInfo();
   const copy =
     locale === "sv"
       ? {
@@ -56,7 +59,9 @@ export const ReceiptEditForm = ({ receiptId, locale, initial }: ReceiptEditFormP
           saved: "Ändringar sparade.",
           invalidCurrency: "Ange en valutakod med tre bokstäver, till exempel SEK eller USD.",
           failed: "Kunde inte spara ändringar.",
-          unknown: "Okänt fel"
+          unknown: "Okänt fel",
+          yes: "Ja",
+          no: "Nej"
         }
       : {
           title: "Edit Input",
@@ -82,7 +87,9 @@ export const ReceiptEditForm = ({ receiptId, locale, initial }: ReceiptEditFormP
           saved: "Changes saved.",
           invalidCurrency: "Use a 3-letter currency code such as SEK or USD.",
           failed: "Failed to save changes.",
-          unknown: "Unknown error"
+          unknown: "Unknown error",
+          yes: "Yes",
+          no: "No"
         };
 
   const [receiptNumber, setReceiptNumber] = useState(initial.receiptNumber);
@@ -167,6 +174,39 @@ export const ReceiptEditForm = ({ receiptId, locale, initial }: ReceiptEditFormP
       setSaving(false);
     }
   };
+
+  if (!canWrite) {
+    // The saved details, as text, for someone who can read but not change them.
+    const facts: [string, string][] = [
+      [copy.receiptNumber, receiptNumber],
+      [copy.vendor, vendor],
+      [copy.itemPurchased, itemPurchased],
+      [copy.receiptDate, receiptDate],
+      [copy.category, category],
+      [copy.grossAmount, grossAmount],
+      [copy.netAmount, netAmount],
+      [copy.vatAmount, vatAmount],
+      [copy.currency, currency],
+      [copy.vatRate, vatRate],
+      [copy.source, source],
+      [copy.originalFileName, originalFileName],
+      [copy.createdDate, createdDate],
+      [copy.needsReview, needsReview ? copy.yes : copy.no]
+    ];
+    return (
+      <div className="stack">
+        <dl style={{ display: "grid", gridTemplateColumns: "minmax(10rem, max-content) 1fr", gap: "10px 24px", margin: 0 }}>
+          {facts.map(([label, value]) => (
+            <div key={label} style={{ display: "contents" }}>
+              <dt style={{ color: "var(--muted)" }}>{label}</dt>
+              <dd style={{ margin: 0 }}>{value || "-"}</dd>
+            </div>
+          ))}
+        </dl>
+        <ReadOnlyNote locale={locale} />
+      </div>
+    );
+  }
 
   return (
     <form className="stack" onSubmit={onSubmit}>

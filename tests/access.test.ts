@@ -663,6 +663,24 @@ test("a role change applies to the very next request of an existing session", as
   await assert.rejects(asRequest(token, "POST", "/api/receipts/manual", requireAuthContext), forbidden("read_only"));
 });
 
+test("a role the owner has just raised works at once, even with an old read-only cookie", async () => {
+  const member = await makeUser("promoted");
+  const membership = await join(member.id, fx.businessA, "viewer");
+  const token = await createSession(member.id, fx.businessA);
+  const staleCookie = await signAccessCookie(token, "viewer", fx.businessA);
+  const post = () =>
+    proxy(
+      new NextRequest("http://localhost:3000/api/receipts/manual", {
+        method: "POST",
+        headers: { cookie: `akunta_session=${token}; ${ACCESS_COOKIE_NAME}=${staleCookie}` }
+      })
+    );
+
+  assert.equal((await post()).status, 403);
+  await changeMemberRole({ businessId: fx.businessA, actorUserId: fx.owner.id, membershipId: membership.id, role: "accountant" });
+  assert.equal((await post()).status, 200);
+});
+
 test("a non-owner can leave; someone with no business left has no context but is still a signed-in person", async () => {
   const member = await makeUser("leaver");
   await join(member.id, fx.businessA, "viewer");

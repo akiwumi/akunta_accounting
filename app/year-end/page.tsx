@@ -11,7 +11,7 @@ import {
   SruDetailsForm,
   type OwnFigureField
 } from "@/components/year-end/YearEndForms";
-import { ensureBusiness } from "@/lib/data/business";
+import { ensureBusiness, getBusinessAccess } from "@/lib/data/business";
 import { formatMoney } from "@/lib/data/format";
 import { parseTaxYear } from "@/lib/data/period";
 import { prisma } from "@/lib/db";
@@ -57,6 +57,7 @@ export default async function YearEndPage({ searchParams }: PageProps) {
   const sv = locale === "sv";
   const numberLocale = sv ? "sv-SE" : "en-GB";
   const business = await ensureBusiness();
+  const { canWrite, isOwner } = await getBusinessAccess();
   const now = new Date();
 
   // ── Which year ────────────────────────────────────────────────────────────
@@ -367,7 +368,7 @@ export default async function YearEndPage({ searchParams }: PageProps) {
                 {sv
                   ? "Så gör du: bokför fakturorna som kundfordran per den 31 december. Akunta gör det åt dig under Bokför manuellt, där de obetalda fakturorna redan är ifyllda och återföringen den 1 januari skapas samtidigt. Markera sedan steget som hanterat."
                   : "What to do: book the invoices as receivables on 31 December. Akunta does it for you under Journal entry, where the unpaid invoices are already filled in and the reversal on 1 January is created at the same time. Then mark the step as handled."}{" "}
-                <Link href="/journal">{sv ? "Öppna Bokför manuellt" : "Open Journal entry"}</Link>
+                {canWrite && <Link href="/journal">{sv ? "Öppna Bokför manuellt" : "Open Journal entry"}</Link>}
               </p>
             )}
             {cashMethod && (
@@ -409,7 +410,7 @@ export default async function YearEndPage({ searchParams }: PageProps) {
           {sv
             ? "Har du obetalda leverantörsfakturor: bokför dem som skuld per den 31 december under Bokför manuellt, där återföringen den 1 januari skapas samtidigt. Har du inga, bekräfta bara."
             : "If you have unpaid supplier bills: book them as a liability on 31 December under Journal entry, where the reversal on 1 January is created at the same time. If you have none, just confirm."}{" "}
-          <Link href="/journal">{sv ? "Öppna Bokför manuellt" : "Open Journal entry"}</Link>
+          {canWrite && <Link href="/journal">{sv ? "Öppna Bokför manuellt" : "Open Journal entry"}</Link>}
         </p>
         <ConfirmStepButton
           locale={locale}
@@ -468,9 +469,17 @@ export default async function YearEndPage({ searchParams }: PageProps) {
             {sv
               ? `Det skiljer ${money(Math.abs(overview.bank.difference))}. ${overview.bank.difference > 0 ? "Banken har mer än bokföringen: en inbetalning saknas eller en utgift är bokförd två gånger." : "Bokföringen har mer än banken: en utgift saknas eller en inbetalning är bokförd två gånger."} `
               : `They differ by ${money(Math.abs(overview.bank.difference))}. ${overview.bank.difference > 0 ? "The bank has more than the books: a payment received is missing or a cost is booked twice." : "The books have more than the bank: a cost is missing or a payment received is booked twice."} `}
-            <Link href="/imports#import-upload">{sv ? "Importera kontoutdraget" : "Import the bank statement"}</Link>
-            {sv ? " eller " : " or "}
-            <Link href="/transactions#transaction-list">{sv ? "gå igenom transaktionerna" : "go through the transactions"}</Link>.
+            {canWrite ? (
+              <>
+                <Link href="/reconciliation#import">{sv ? "Importera kontoutdraget" : "Import the bank statement"}</Link>
+                {sv ? " eller " : " or "}
+                <Link href="/transactions#transaction-list">{sv ? "gå igenom transaktionerna" : "go through the transactions"}</Link>.
+              </>
+            ) : (
+              <>
+                <Link href="/transactions#transaction-list">{sv ? "Gå igenom transaktionerna" : "Go through the transactions"}</Link>.
+              </>
+            )}
           </p>
         )}
         {overview.bank.status === "done" && <p className="success">{sv ? "Saldona stämmer." : "The balances match."}</p>}
@@ -486,7 +495,7 @@ export default async function YearEndPage({ searchParams }: PageProps) {
         {overview.assets.count === 0 && overview.assets.bookedDepreciation === 0 ? (
           <p>
             {sv ? "Du har inga inventarier registrerade." : "You have no fixed assets registered."}{" "}
-            <Link href="/assets#assets-register">{sv ? "Lägg till en inventarie" : "Add an asset"}</Link>
+            {canWrite && <Link href="/assets#assets-register">{sv ? "Lägg till en inventarie" : "Add an asset"}</Link>}
           </p>
         ) : (
           <>
@@ -525,7 +534,9 @@ export default async function YearEndPage({ searchParams }: PageProps) {
           {sv
             ? `I år får du sätta av högst ${kr(overview.reserves.allocationMax)}. Avsatt i år: ${kr(overview.reserves.allocation)}. Återfört i år: ${kr(overview.reserves.withdrawal)}.`
             : `This year you may set aside at most ${kr(overview.reserves.allocationMax)}. Set aside this year: ${kr(overview.reserves.allocation)}. Brought back this year: ${kr(overview.reserves.withdrawal)}.`}{" "}
-          <Link href="/periodiseringsfond#periodiseringsfond-manager">{sv ? "Ändra avsättningar" : "Change the allocations"}</Link>
+          {canWrite && (
+            <Link href="/periodiseringsfond#periodiseringsfond-manager">{sv ? "Ändra avsättningar" : "Change the allocations"}</Link>
+          )}
         </p>
         {overview.reserves.overdue > 0 && (
           <p className="note">
@@ -601,7 +612,7 @@ export default async function YearEndPage({ searchParams }: PageProps) {
           {sv
             ? "Det här är en uppskattning, inte ett besked. Den räknas på verksamhetens överskott med skattesatserna under Inställningar och tar inte hänsyn till lön eller andra inkomster, grundavdrag, jobbskatteavdrag eller den F-skatt du redan har betalat in under året. Den exakta skatten ser du i Skatteverkets skatteuträkning när NE-bilagan är inläst."
             : "This is an estimate, not a decision. It is worked out on the surplus of the business with the tax rates under Settings and ignores salary or other income, the basic allowance, the earned income tax credit and the preliminary tax (F-skatt) you have already paid during the year. You see the exact tax in Skatteverket's tax calculation once the NE-bilaga is imported."}{" "}
-          <Link href="/settings#tax-config">{sv ? "Ändra skattesatser" : "Change the tax rates"}</Link>
+          {isOwner && <Link href="/settings#tax-config">{sv ? "Ändra skattesatser" : "Change the tax rates"}</Link>}
         </p>
       </Step>
 

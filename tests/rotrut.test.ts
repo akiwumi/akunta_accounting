@@ -35,6 +35,11 @@ import { reminderDecision } from "@/lib/invoices/reminders";
 import {
   assertRotRutLines,
   buildRotRutCase,
+  buildRotRutCases,
+  equalRotRutShares,
+  parseRotRutDetails,
+  rotRutCapLeft,
+  splitWholeKronor,
   buildRotRutRequestXml,
   computeRotRut,
   maskPersonnummer,
@@ -54,6 +59,7 @@ import {
 import {
   buildRotRutRequestFile,
   loadRotRutQueue,
+  loadRotRutUsage,
   markRotRutRequested,
   registerRotRutPayout,
   undoRotRutPayout
@@ -242,8 +248,9 @@ test("ROT needs the property or the housing society and apartment; RUT needs nei
 // ─── Request values, file and deadline ───────────────────────────────────────
 
 const houseDetails = {
-  v: 1 as const,
+  v: 2 as const,
   personnummer: BUYER_12,
+  buyers: [{ personnummer: BUYER_12, share: 100, deduction: 3_750 }],
   housing: "property" as const,
   propertyDesignation: "Sollentuna Eken 12",
   subcontractor: false,
@@ -923,21 +930,15 @@ test("undoing the customer's payment before the request puts the invoice back to
   assert.equal((await balanceOf(invoice.id)).row.rotRut?.stage, "ready");
 });
 
-test("ROT and RUT are refused for fakturametoden, without F-skatt, in another currency and for the seller", async () => {
+test("ROT and RUT are refused without F-skatt, in another currency and for the seller", async () => {
   const count = () => prisma.invoice.count({ where: { businessId } });
   const before = await count();
 
-  await prisma.business.update({ where: { id: businessId }, data: { bookkeepingMethod: "fakturametoden" } });
-  try {
-    await assert.rejects(prisma.$transaction((tx) => createInvoiceRecord(tx, rotInput())), rejectsWith("accrual"));
-    // An ordinary invoice is still fine there.
-    const plain = await prisma.$transaction((tx) => createInvoiceRecord(tx, rotInput({ rotRut: null })));
-    assert.equal(plain.rotRutType, null);
-    assert.equal(plain.items.every((item) => !item.rotRutLabour && item.rotRutWorkType === null), true);
-    assert.equal((await balanceOf(plain.id)).amounts.remainingAmount, 23_000);
-  } finally {
-    await prisma.business.update({ where: { id: businessId }, data: { bookkeepingMethod: "kontantmetoden" } });
-  }
+  // An ordinary invoice ignores the ROT/RUT fields on its lines.
+  const plain = await prisma.$transaction((tx) => createInvoiceRecord(tx, rotInput({ rotRut: null })));
+  assert.equal(plain.rotRutType, null);
+  assert.equal(plain.items.every((item) => !item.rotRutLabour && item.rotRutWorkType === null), true);
+  assert.equal((await balanceOf(plain.id)).amounts.remainingAmount, 23_000);
 
   await prisma.business.update({ where: { id: businessId }, data: { fSkattRegistered: false } });
   try {
@@ -961,19 +962,6 @@ test("ROT and RUT are refused for fakturametoden, without F-skatt, in another cu
   );
   // Nothing was saved by the refused attempts, and no invoice number was used up.
   assert.equal(await count(), before + 1);
-
-  // A payout cannot be booked under fakturametoden either.
-  const invoice = await rotInvoice({ issueDate: day("2037-02-01"), dueDate: day("2037-02-28") });
-  await payInvoice(invoice.id, 19_250, "2037-02-20");
-  await prisma.business.update({ where: { id: businessId }, data: { bookkeepingMethod: "fakturametoden" } });
-  try {
-    await assert.rejects(
-      registerRotRutPayout(prisma, { businessId, invoiceId: invoice.id, paidOn: day("2037-03-01"), amount: 3_750 }),
-      rejectsWith("accrual")
-    );
-  } finally {
-    await prisma.business.update({ where: { id: businessId }, data: { bookkeepingMethod: "kontantmetoden" } });
-  }
 });
 
 // ─── Payment received with a reference ───────────────────────────────────────
@@ -1112,8 +1100,8 @@ test("at year end the customer's debt and Skatteverket's unpaid part are counted
 
   // The position on 31 December 2040 does not change because money came in afterwards.
   const stored = await prisma.invoice.findUniqueOrThrow({ where: { id: e.id }, include: invoiceBalanceInclude });
-  assert.deepEqual(invoiceOpenAmounts(stored, day("2040-12-31")), { customer: 0, skatteverket: 3_750 });
-  assert.deepEqual(invoiceOpenAmounts(stored), { customer: 0, skatteverket: 0 });
+  assert.deepEqual(invoiceOpenAmounts(stored, day("2040-12-31")), { customer: 0, skatteverket: 3_750, bookedAtIssue: false });
+  assert.deepEqual(invoiceOpenAmounts(stored), { customer: 0, skatteverket: 0, bookedAtIssue: false });
 
   const suggestion = await suggestYearEndReceivables(yearBusinessId, 2040);
   const rows = suggestion.invoices.map((row) => [row.invoiceNumber, row.kind, row.outstanding]).sort();
@@ -1142,4 +1130,141 @@ test("at year end the customer's debt and Skatteverket's unpaid part are counted
   // The next year starts clean except for what is still owed then.
   const next = await suggestYearEndReceivables(yearBusinessId, 2041);
   assert.deepEqual(next.totals, { sales25: 3_750 + 19_250 + 3_750 + 1_750 + 23_000, sales12: 0, sales6: 0, sales0: 0 });
+});
+
+// ─── Several buyers ──────────────────────────────────────────────────────────
+
+const SECOND = "19800101-0001";
+const SECOND_12 = "198001010001";
+
+test("several buyers: shares, names and each buyer's own cap", () => {
+  const context = { year: 2026, performerId: SELLER };
+  assert.deepEqual(equalRotRutShares(2), [50, 50]);
+  assert.deepEqual(equalRotRutShares(3), [33.34, 33.33, 33.33]);
+  assert.deepEqual(splitWholeKronor(3_751, [50, 50]), [1_875, 1_876]);
+
+  const two = validateRotRutBuyer(
+    "ROT",
+    { buyers: [{ name: "Kim", personnummer: BUYER }, { name: "Alex", personnummer: SECOND }], housing: "property", propertyDesignation: "Eken 12" },
+    context
+  );
+  assert.deepEqual(two.buyers.map((buyer) => [buyer.personnummer, buyer.share, buyer.name]), [[BUYER_12, 50, "Kim"], [SECOND_12, 50, "Alex"]]);
+  assert.equal(two.personnummer, BUYER_12);
+
+  const rut = (buyers: Parameters<typeof validateRotRutBuyer>[1]["buyers"]) => () => validateRotRutBuyer("RUT", { buyers }, context);
+  assert.throws(rut([{ name: "Kim", personnummer: BUYER }, { name: "Kim igen", personnummer: "191212121212" }]), rejectsWith("buyer_duplicate"));
+  assert.throws(rut([{ name: "Kim", personnummer: BUYER, share: 60 }, { name: "Alex", personnummer: SECOND, share: 30 }]), rejectsWith("buyer_share"));
+  assert.throws(rut([{ name: "Kim", personnummer: BUYER, share: 100 }, { name: "Alex", personnummer: SECOND, share: 0 }]), rejectsWith("buyer_share"));
+  assert.throws(rut([{ name: "Kim", personnummer: BUYER }, { personnummer: SECOND }]), rejectsWith("buyer_name"));
+  assert.throws(rut([{ name: "Kim", personnummer: BUYER }, { name: "Säljaren", personnummer: SELLER }]), rejectsWith("buyer_is_seller"));
+  assert.throws(rut(Array.from({ length: 7 }, () => ({ name: "x", personnummer: BUYER }))), rejectsWith("too_many_buyers"));
+
+  // ROT and RUT share 75 000 a year; ROT stops at 50 000.
+  assert.equal(rotRutCapLeft({ type: "ROT", date: "2026-05-01", usedRot: 0, usedRut: 0 }), 50_000);
+  assert.equal(rotRutCapLeft({ type: "ROT", date: "2026-05-01", usedRot: 10_000, usedRut: 30_000 }), 35_000);
+  assert.equal(rotRutCapLeft({ type: "ROT", date: "2026-05-01", usedRot: 0, usedRut: 60_000 }), 15_000);
+  assert.equal(rotRutCapLeft({ type: "RUT", date: "2026-05-01", usedRot: 50_000, usedRut: 0 }), 25_000);
+  assert.equal(rotRutCapLeft({ type: "RUT", date: "2026-05-01", usedRot: 0, usedRut: 0, allowanceLeft: 1_200 }), 1_200);
+
+  // 40 000 of labour at 30 %: 12 000, split 50/50, but the second buyer has only 2 000 left.
+  const lines = [{ totalAmount: 40_000, labour: true, workType: "BYGG", hours: 60 }];
+  const result = computeRotRut({ type: "ROT", date: "2026-05-01", lines, buyers: [{ share: 50 }, { share: 50, capLeft: 2_000 }] });
+  assert.deepEqual(result.buyers.map((buyer) => [buyer.uncapped, buyer.deduction, buyer.capped]), [[6_000, 6_000, false], [6_000, 2_000, true]]);
+  assert.equal(result.deduction, 8_000);
+  assert.equal(result.capped, true);
+  assert.equal(result.customerPays, 32_000);
+  // Without buyers, one buyer with the whole share, as before.
+  assert.deepEqual(computeRotRut({ type: "ROT", date: "2026-05-01", lines }).buyers.map((buyer) => buyer.deduction), [12_000]);
+});
+
+test("several buyers: one case each, with their own amounts adding up to the invoice", () => {
+  const details = {
+    ...houseDetails,
+    buyers: [
+      { personnummer: BUYER_12, name: "Kim", share: 60, deduction: 2_250 },
+      { personnummer: SECOND_12, name: "Alex", share: 40, deduction: 1_500 }
+    ]
+  };
+  const cases = buildRotRutCases({ type: "ROT", invoiceNumber: "INV-7", details, deduction: 3_750, paymentDate: "2026-04-20", lines: mixedLines });
+  assert.equal(cases.length, 2);
+  assert.deepEqual(
+    cases.map((item) => [item.buyer, item.labourCost, item.requestedAmount, item.paidAmount, item.otherCost, item.works[0].material, item.works[0].hours]),
+    [
+      [BUYER_12, 7_500, 2_250, 5_250, 300, 6_000, 10],
+      [SECOND_12, 5_000, 1_500, 3_500, 200, 4_000, 6]
+    ]
+  );
+  assert.equal(cases[0].propertyDesignation, "Sollentuna Eken 12");
+  assert.equal(cases[1].propertyDesignation, "Sollentuna Eken 12");
+
+  const xml = buildRotRutRequestXml({ version: "1.1", type: "ROT", name: "ROT", performer: "198112189876", cases });
+  assert.equal((xml.match(/<p:Arende>/g) ?? []).length, 2);
+  assert.equal((xml.match(/<p:FakturaNr>INV-7<\/p:FakturaNr>/g) ?? []).length, 2);
+
+  // Details stored before several buyers existed read as one buyer with the whole reduction.
+  const old = parseRotRutDetails(JSON.stringify({ v: 1, personnummer: BUYER_12, rate: 0.3, subcontractor: false, staffingAgency: false }), "3750.00");
+  assert.deepEqual(old?.buyers, [{ personnummer: BUYER_12, share: 100, deduction: 3_750 }]);
+});
+
+test("a buyer's earlier ROT and RUT on this business's invoices count against the yearly cap", async () => {
+  const items: CreateInvoiceInput["items"] = [
+    { description: "Arbete", quantity: 1, unitPrice: 120_000, vatMode: "EXCLUSIVE", vatRate: 0.25, rotRutLabour: true, rotRutWorkType: "BYGG", rotRutHours: 300 }
+  ];
+  const property = { housing: "property" as const, propertyDesignation: "Sollentuna Eken 12" };
+  // 150 000 of labour: 45 000 ROT, split 50/50 between two owners.
+  const first = await rotInvoice({
+    issueDate: day("2046-03-01"),
+    dueDate: day("2046-03-31"),
+    items,
+    rotRut: { type: "ROT", ...property, buyers: [{ name: "Kim", personnummer: BUYER }, { name: "Alex", personnummer: SECOND }] }
+  });
+  assert.equal(asNumber(first.rotRutDeduction), 45_000);
+  const usage = await loadRotRutUsage(prisma, { businessId, year: 2046, personnummer: [BUYER_12, SECOND_12] });
+  assert.deepEqual(usage.get(BUYER_12), { rot: 22_500, rut: 0 });
+
+  // The same two again: each has 27 500 ROT left, and Alex says only 5 000 is left after work elsewhere.
+  const second = await rotInvoice({
+    issueDate: day("2046-06-01"),
+    dueDate: day("2046-06-30"),
+    items,
+    rotRut: {
+      type: "ROT",
+      ...property,
+      buyers: [
+        { name: "Kim", personnummer: BUYER, share: 50 },
+        { name: "Alex", personnummer: SECOND, share: 50, allowanceLeft: 5_000 }
+      ]
+    }
+  });
+  const details = parseRotRutDetails(second.rotRutDetailsJson, second.rotRutDeduction);
+  assert.deepEqual(details?.buyers.map((buyer) => buyer.deduction), [22_500, 5_000]);
+  assert.equal(asNumber(second.rotRutDeduction), 27_500);
+
+  // A third time: Kim has 5 000 ROT left; Alex, by this business's own records, 22 500 (what Alex told us last time is not kept).
+  const third = await rotInvoice({
+    issueDate: day("2046-09-01"),
+    dueDate: day("2046-09-30"),
+    items,
+    rotRut: { type: "ROT", ...property, buyers: [{ name: "Kim", personnummer: BUYER }, { name: "Alex", personnummer: SECOND }] }
+  });
+  const thirdDetails = parseRotRutDetails(third.rotRutDetailsJson, third.rotRutDeduction);
+  assert.deepEqual(thirdDetails?.buyers.map((buyer) => buyer.deduction), [5_000, 22_500]);
+
+  // Nobody has anything left: refused, nothing saved.
+  await assert.rejects(
+    rotInvoice({
+      issueDate: day("2046-10-01"),
+      dueDate: day("2046-10-31"),
+      items,
+      rotRut: { type: "ROT", ...property, buyers: [{ name: "Kim", personnummer: BUYER, allowanceLeft: 0 }] }
+    }),
+    rejectsWith("buyer_no_allowance")
+  );
+
+  // The queue never shows a full personnummer, for any buyer.
+  const queue = await loadRotRutQueue(prisma, { businessId, today: day("2046-11-01") });
+  const row = queue.rows.find((item) => item.id === first.id);
+  assert.equal(row?.buyer, "19121212-****, 19800101-****");
+  assert.equal(row?.buyerCount, 2);
+  assert.equal(JSON.stringify(queue.rows).includes(SECOND_12), false);
 });

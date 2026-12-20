@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { AUTH_COOKIE_NAME } from "@/lib/auth/constants";
+import { resolveAuthContext } from "@/lib/auth/context";
 import { ACCESS_DENIED_HEADER, checkAccess, denialMessage, isReadMethod } from "@/lib/auth/roles";
 import {
   ACCESS_COOKIE_NAME,
@@ -45,7 +46,9 @@ const PUBLIC_SITE_PREFIXES = [
   "/", "/blog", "/help", "/support", "/resources", "/pricing", "/welcome",
   "/forgot-password", "/reset-password", "/privacy", "/terms",
   // Invitation links must open for someone who has no account yet.
-  "/invite"
+  "/invite",
+  // Cached by the service worker for the installed app; holds no account data.
+  "/offline"
 ];
 
 // Shown to a signed-in person who is not a member of any business. It lives
@@ -137,10 +140,15 @@ export async function proxy(request: NextRequest) {
   // A clean 403 for members whose role does not allow this request. The signed
   // role cookie can only cause a refusal here: when it is missing, expired or
   // does not verify, the request goes on and requireAuthContext() decides from
-  // the database.
+  // the database. A refusal from the cookie is confirmed against the database
+  // first, so a role the owner has just raised takes effect at once.
   if (!isReadMethod(request.method)) {
     const access = await readAccessCookie(request.cookies.get(ACCESS_COOKIE_NAME)?.value, sessionToken);
-    const denial = access ? checkAccess(access.role, request.method, pathname) : null;
+    let denial = access ? checkAccess(access.role, request.method, pathname) : null;
+    if (denial) {
+      const current = await resolveAuthContext(sessionToken);
+      denial = current ? checkAccess(current.role, request.method, pathname) : denial;
+    }
     if (denial) {
       return NextResponse.json(
         { error: denialMessage(denial, request.cookies.get("locale")?.value), code: denial },

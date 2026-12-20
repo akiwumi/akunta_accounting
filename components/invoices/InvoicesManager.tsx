@@ -7,7 +7,8 @@ import { useMemo, useState } from "react";
 import { CustomerPicker } from "@/components/invoices/CustomerPicker";
 import { InvoiceActions, type InvoiceActionData } from "@/components/invoices/InvoiceActions";
 import { LineItemsEditor } from "@/components/invoices/LineItemsEditor";
-import { type RotRutDraft, RotRutForm, rotRutPayload } from "@/components/invoices/RotRutForm";
+import { useSessionInfo } from "@/components/layout/SessionContext";
+import { type RotRutDraft, rotRutDraftComputation, RotRutForm, rotRutPayload } from "@/components/invoices/RotRutForm";
 import {
   type CustomerDraft,
   type CustomerOption,
@@ -19,10 +20,8 @@ import {
   emptyCustomer,
   type LineItemDraft,
   makeLineItem,
-  rotRutDraftLines,
   totalsOfDrafts
 } from "@/lib/invoices/drafts";
-import { computeRotRut } from "@/lib/invoices/rotrut";
 import { RecurringList, type RecurringRow } from "@/components/invoices/RecurringList";
 import { formatMoney } from "@/lib/data/format";
 import { formatInvoiceNumber } from "@/lib/invoices/numbering";
@@ -44,7 +43,12 @@ type InvoicesManagerProps = {
   prefillCustomerId?: string | null;
   /** Shown between the totals and the form: what needs doing now (ROT/RUT requests). */
   afterSummary?: React.ReactNode;
-  totals: { outstanding: number; overdue: number; overdueCount: number; currency: string };
+  totals: {
+    outstanding: number;
+    overdue: number;
+    overdueCount: number;
+    currency: string;
+  };
   defaults: {
     businessName: string;
     invoiceNumberPattern: string;
@@ -297,6 +301,7 @@ export const InvoicesManager = ({
   const [invoiceNumber, setInvoiceNumber] = useState("");
   const [invoiceNumberTouched, setInvoiceNumberTouched] = useState(false);
   const [projectName, setProjectName] = useState("");
+  const { canWrite } = useSessionInfo();
   const [issueDate, setIssueDate] = useState(todayIso());
   const [dueDate, setDueDate] = useState("");
   const [dueDateTouched, setDueDateTouched] = useState(false);
@@ -335,14 +340,16 @@ export const InvoicesManager = ({
 
   const computed = useMemo(() => totalsOfDrafts(items), [items]);
   // ROT/RUT: what the customer pays is the total minus the preliminary reduction.
-  const rotRutAllowed = defaults.fSkattRegistered && !defaults.accrual;
-  const rotRutType = rotRutAllowed && rotRut ? rotRut.type : null;
+  // Allowed under both methods. Only in SEK: the form explains that and offers to switch.
+  const rotRutAllowed = defaults.fSkattRegistered;
+  const rotRutType = rotRutAllowed && rotRut && currency === "SEK" ? rotRut.type : null;
   const reduction = useMemo(() => {
-    if (!rotRutType) return null;
-    const date = /^\d{4}-\d{2}-\d{2}$/.test(issueDate) ? issueDate : todayIso();
-    return computeRotRut({ type: rotRutType, date, lines: rotRutDraftLines(items, rotRutType) });
-  }, [rotRutType, issueDate, items]);
-  const customerPays = reduction ? Math.max(0, Math.round((computed.grossAmount - reduction.deduction) * 100) / 100) : computed.grossAmount;
+    if (!rotRutType || !rotRut) return null;
+    return rotRutDraftComputation(rotRut, items, /^\d{4}-\d{2}-\d{2}$/.test(issueDate) ? issueDate : todayIso());
+  }, [rotRutType, rotRut, issueDate, items]);
+  const customerPays = reduction
+    ? Math.max(0, Math.round((computed.grossAmount - reduction.deduction) * 100) / 100)
+    : computed.grossAmount;
   const rotRutWord = rotRutType === "ROT" ? "rot" : locale === "sv" ? "rut" : "RUT";
 
   const monthLabels = useMemo(
@@ -418,6 +425,7 @@ export const InvoicesManager = ({
           currency: string;
           rotRutType: "ROT" | "RUT" | null;
           rotRutDeduction: number | null;
+          ledgerMethod: string | null;
         };
       };
 
@@ -447,7 +455,8 @@ export const InvoicesManager = ({
         overdue: false,
         issueDate: json.invoice.issueDate,
         dueDate: json.invoice.dueDate,
-        reminderCount: 0
+        reminderCount: 0,
+        accrual: json.invoice.ledgerMethod === "fakturametoden"
       });
       resetDraft();
       router.refresh();
@@ -504,366 +513,372 @@ export const InvoicesManager = ({
 
       {afterSummary}
 
-      <section className="invoiceWorkspace" id="new-invoice">
-        <form className="invoiceBuilder card" onSubmit={onCreateInvoice}>
-          <h2>{copy.createTitle}</h2>
-          <p className="note">{copy.createIntro}</p>
+      {/* A read-only member sees the list, not the form. */}
+      {canWrite && (
+        <section className="invoiceWorkspace" id="new-invoice">
+          <form className="invoiceBuilder card" onSubmit={onCreateInvoice}>
+            <h2>{copy.createTitle}</h2>
+            <p className="note">{copy.createIntro}</p>
 
-          <details open>
-            <summary>{copy.customerSection}</summary>
-            <div className="invoiceSectionBody">
-              <CustomerPicker locale={locale} value={customer} onChange={setCustomer} options={customers} />
-            </div>
-          </details>
-
-          <details open>
-            <summary>{copy.itemsSection}</summary>
-            <div className="invoiceSectionBody">
-              <LineItemsEditor
-                locale={locale}
-                items={items}
-                onChange={setItems}
-                currency={currency}
-                vatRegistered={defaults.vatRegistered}
-                rotRut={rotRutType ? { type: rotRutType } : undefined}
-              />
-            </div>
-          </details>
-
-          {defaults.fSkattRegistered && (
             <details open>
-              <summary>{copy.rotRutSection}</summary>
+              <summary>{copy.customerSection}</summary>
               <div className="invoiceSectionBody">
-                <RotRutForm
+                <CustomerPicker locale={locale} value={customer} onChange={setCustomer} options={customers} />
+              </div>
+            </details>
+
+            <details open>
+              <summary>{copy.itemsSection}</summary>
+              <div className="invoiceSectionBody">
+                <LineItemsEditor
                   locale={locale}
-                  value={rotRutAllowed ? rotRut : null}
-                  onChange={setRotRut}
-                  fSkatt={defaults.fSkattRegistered}
-                  accrual={defaults.accrual}
-                  currency={currency}
-                  issueDate={issueDate}
-                  dueDate={effectiveDueDate}
                   items={items}
+                  onChange={setItems}
+                  currency={currency}
+                  vatRegistered={defaults.vatRegistered}
+                  rotRut={rotRutType ? { type: rotRutType } : undefined}
                 />
               </div>
             </details>
-          )}
 
-          <details open>
-            <summary>{copy.detailsSection}</summary>
-            <div className="stack invoiceSectionBody">
-              <div className="row">
-                <label className="stack">
-                  {copy.issueDate}
-                  <input type="date" value={issueDate} onChange={(event) => setIssueDate(event.target.value)} required />
-                </label>
-                <label className="stack">
-                  {copy.dueDate}
-                  <input
-                    type="date"
-                    value={effectiveDueDate}
-                    min={issueDate}
-                    onChange={(event) => {
-                      setDueDateTouched(true);
-                      setDueDate(event.target.value);
-                    }}
-                    required
+            {defaults.fSkattRegistered && (
+              <details open>
+                <summary>{copy.rotRutSection}</summary>
+                <div className="invoiceSectionBody">
+                  <RotRutForm
+                    locale={locale}
+                    value={rotRutAllowed ? rotRut : null}
+                    onChange={setRotRut}
+                    fSkatt={defaults.fSkattRegistered}
+                    accrual={defaults.accrual}
+                    currency={currency}
+                    onUseSek={() => setCurrency("SEK")}
+                    customerName={customer.name}
+                    canWrite={canWrite}
+                    issueDate={issueDate}
+                    dueDate={effectiveDueDate}
+                    items={items}
                   />
-                </label>
-              </div>
-              <p className="note">{copy.dueHint(defaults.paymentTermsDays)}</p>
-              <div className="row">
-                <label className="stack">
-                  {copy.invoiceNumber}
-                  <input
-                    value={effectiveInvoiceNumber}
-                    onChange={(event) => {
-                      setInvoiceNumberTouched(true);
-                      setInvoiceNumber(event.target.value);
-                    }}
-                    required
-                  />
-                </label>
-                <label className="stack">
-                  {copy.currency}
-                  <select value={currency} onChange={(event) => setCurrency(event.target.value)}>
-                    <option value="SEK">SEK</option>
-                    <option value="EUR">EUR</option>
-                    <option value="GBP">GBP</option>
-                  </select>
-                </label>
-              </div>
-              {invoiceNumberTouched && (
-                <div className="row">
-                  <button type="button" className="secondary" onClick={() => setInvoiceNumberTouched(false)}>
-                    {copy.usePatternNumber}
-                  </button>
                 </div>
-              )}
-              <label className="stack">
-                {copy.project}
-                <input value={projectName} onChange={(event) => setProjectName(event.target.value)} maxLength={180} />
-              </label>
-            </div>
-          </details>
+              </details>
+            )}
 
-          <details open={defaults.paymentLines.length === 0 || undefined}>
-            <summary>{copy.paymentSection}</summary>
-            <div className="stack invoiceSectionBody">
-              {defaults.paymentLines.length > 0 ? (
-                <>
-                  <p className="note">{copy.paymentAuto}</p>
-                  <p>
-                    {defaults.paymentLines.map((line) => (
-                      <span key={line.label} style={{ display: "block" }}>
-                        {line.label}: <strong>{line.value}</strong>
-                      </span>
-                    ))}
-                  </p>
-                </>
-              ) : (
-                <p className="note">
-                  {copy.paymentMissing}{" "}
-                  <Link className="textLink" href="/settings#invoice-payment">
-                    {copy.paymentSettings}
-                  </Link>
-                </p>
-              )}
-              <label className="stack">
-                {copy.paymentExtra}
-                <textarea rows={2} value={paymentDetails} onChange={(event) => setPaymentDetails(event.target.value)} />
-              </label>
-            </div>
-          </details>
-
-          <details>
-            <summary>{copy.notesSection}</summary>
-            <div className="stack invoiceSectionBody">
-              <label className="stack">
-                {copy.notes}
-                <textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={2000} />
-              </label>
-              <label className="stack">
-                {copy.bookDescription}
-                <input value={description} onChange={(event) => setDescription(event.target.value)} maxLength={240} />
-              </label>
-            </div>
-          </details>
-
-          <details>
-            <summary>{copy.myDetails}</summary>
-            <div className="stack invoiceSectionBody">
-              <label className="stack">
-                {copy.senderName}
-                <input value={senderName} onChange={(event) => setSenderName(event.target.value)} />
-              </label>
-              <label className="stack">
-                {copy.senderAddress}
-                <textarea rows={3} value={senderAddress} onChange={(event) => setSenderAddress(event.target.value)} />
-              </label>
-              <div className="row">
-                <label className="stack">
-                  {copy.senderOrg}
-                  <input value={senderOrg} onChange={(event) => setSenderOrg(event.target.value)} />
-                </label>
-                <label className="stack">
-                  {copy.senderEmail}
-                  <input type="email" value={senderEmail} onChange={(event) => setSenderEmail(event.target.value)} />
-                </label>
-              </div>
-              <div className="row">
-                <label className="stack">
-                  {copy.senderPhone}
-                  <input value={senderPhone} onChange={(event) => setSenderPhone(event.target.value)} />
-                </label>
-                <label className="stack">
-                  {copy.senderWebsite}
-                  <input value={senderWebsite} onChange={(event) => setSenderWebsite(event.target.value)} />
-                </label>
-              </div>
-            </div>
-          </details>
-
-          <details>
-            <summary>{copy.brandingSection}</summary>
-            <div className="stack invoiceSectionBody">
-              <label className="stack">
-                {copy.logo}
-                <input type="file" accept="image/*" onChange={(event) => onImageSelect(event, setLogoDataUrl)} />
-                {logoDataUrl && (
+            <details open>
+              <summary>{copy.detailsSection}</summary>
+              <div className="stack invoiceSectionBody">
+                <div className="row">
+                  <label className="stack">
+                    {copy.issueDate}
+                    <input type="date" value={issueDate} onChange={(event) => setIssueDate(event.target.value)} required />
+                  </label>
+                  <label className="stack">
+                    {copy.dueDate}
+                    <input
+                      type="date"
+                      value={effectiveDueDate}
+                      min={issueDate}
+                      onChange={(event) => {
+                        setDueDateTouched(true);
+                        setDueDate(event.target.value);
+                      }}
+                      required
+                    />
+                  </label>
+                </div>
+                <p className="note">{copy.dueHint(defaults.paymentTermsDays)}</p>
+                <div className="row">
+                  <label className="stack">
+                    {copy.invoiceNumber}
+                    <input
+                      value={effectiveInvoiceNumber}
+                      onChange={(event) => {
+                        setInvoiceNumberTouched(true);
+                        setInvoiceNumber(event.target.value);
+                      }}
+                      required
+                    />
+                  </label>
+                  <label className="stack">
+                    {copy.currency}
+                    <select value={currency} onChange={(event) => setCurrency(event.target.value)}>
+                      <option value="SEK">SEK</option>
+                      <option value="EUR">EUR</option>
+                      <option value="GBP">GBP</option>
+                    </select>
+                  </label>
+                </div>
+                {invoiceNumberTouched && (
                   <div className="row">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={logoDataUrl} alt="" style={{ maxHeight: 38 }} />
-                    <button type="button" className="secondary" onClick={() => setLogoDataUrl("")}>
-                      {copy.clearImage}
+                    <button type="button" className="secondary" onClick={() => setInvoiceNumberTouched(false)}>
+                      {copy.usePatternNumber}
                     </button>
                   </div>
                 )}
-              </label>
-              <label className="stack">
-                {copy.signature}
-                <input type="file" accept="image/*" onChange={(event) => onImageSelect(event, setSignatureDataUrl)} />
-                {signatureDataUrl && (
-                  <div className="row">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={signatureDataUrl} alt="" style={{ maxHeight: 38 }} />
-                    <button type="button" className="secondary" onClick={() => setSignatureDataUrl("")}>
-                      {copy.clearImage}
-                    </button>
-                  </div>
+                <label className="stack">
+                  {copy.project}
+                  <input value={projectName} onChange={(event) => setProjectName(event.target.value)} maxLength={180} />
+                </label>
+              </div>
+            </details>
+
+            <details open={defaults.paymentLines.length === 0 || undefined}>
+              <summary>{copy.paymentSection}</summary>
+              <div className="stack invoiceSectionBody">
+                {defaults.paymentLines.length > 0 ? (
+                  <>
+                    <p className="note">{copy.paymentAuto}</p>
+                    <p>
+                      {defaults.paymentLines.map((line) => (
+                        <span key={line.label} style={{ display: "block" }}>
+                          {line.label}: <strong>{line.value}</strong>
+                        </span>
+                      ))}
+                    </p>
+                  </>
+                ) : (
+                  <p className="note">
+                    {copy.paymentMissing}{" "}
+                    <Link className="textLink" href="/settings#invoice-payment">
+                      {copy.paymentSettings}
+                    </Link>
+                  </p>
                 )}
-              </label>
-            </div>
-          </details>
-
-          <p>
-            {reduction ? copy.rotRutCustomerPays : copy.total}:{" "}
-            <strong>{formatMoney(customerPays, currency, numberLocale)}</strong>
-          </p>
-          <div className="row">
-            <button type="submit" disabled={saving}>
-              {saving ? copy.savingInvoice : copy.saveInvoice}
-            </button>
-          </div>
-          {error && <p className="error">{error}</p>}
-          {lastSaved && (
-            <div className="stack">
-              <p className="success">{copy.invoiceSaved(lastSaved.invoiceNumber)}</p>
-              <InvoiceActions locale={locale} invoice={lastSaved} variant="row" />
-            </div>
-          )}
-        </form>
-
-        <aside className="invoicePreview card">
-          <div className="invoicePreviewActions">
-            <h2>{copy.previewTitle}</h2>
-          </div>
-
-          <div className="invoicePaper">
-            <div className="invoicePaperHeader">
-              <div>
-                <h3>{copy.invoiceWord}</h3>
-                <p>{effectiveInvoiceNumber || "-"}</p>
+                <label className="stack">
+                  {copy.paymentExtra}
+                  <textarea rows={2} value={paymentDetails} onChange={(event) => setPaymentDetails(event.target.value)} />
+                </label>
               </div>
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              {logoDataUrl ? <img className="invoiceLogo" src={logoDataUrl} alt="" /> : null}
-            </div>
+            </details>
 
-            <div className="invoiceMetaGrid">
-              <div>
-                <p className="label">{copy.issueDate}</p>
-                <p>{issueDate || "-"}</p>
+            <details>
+              <summary>{copy.notesSection}</summary>
+              <div className="stack invoiceSectionBody">
+                <label className="stack">
+                  {copy.notes}
+                  <textarea rows={3} value={notes} onChange={(event) => setNotes(event.target.value)} maxLength={2000} />
+                </label>
+                <label className="stack">
+                  {copy.bookDescription}
+                  <input value={description} onChange={(event) => setDescription(event.target.value)} maxLength={240} />
+                </label>
               </div>
-              <div>
-                <p className="label">{copy.dueDate}</p>
-                <p>{effectiveDueDate || "-"}</p>
+            </details>
+
+            <details>
+              <summary>{copy.myDetails}</summary>
+              <div className="stack invoiceSectionBody">
+                <label className="stack">
+                  {copy.senderName}
+                  <input value={senderName} onChange={(event) => setSenderName(event.target.value)} />
+                </label>
+                <label className="stack">
+                  {copy.senderAddress}
+                  <textarea rows={3} value={senderAddress} onChange={(event) => setSenderAddress(event.target.value)} />
+                </label>
+                <div className="row">
+                  <label className="stack">
+                    {copy.senderOrg}
+                    <input value={senderOrg} onChange={(event) => setSenderOrg(event.target.value)} />
+                  </label>
+                  <label className="stack">
+                    {copy.senderEmail}
+                    <input type="email" value={senderEmail} onChange={(event) => setSenderEmail(event.target.value)} />
+                  </label>
+                </div>
+                <div className="row">
+                  <label className="stack">
+                    {copy.senderPhone}
+                    <input value={senderPhone} onChange={(event) => setSenderPhone(event.target.value)} />
+                  </label>
+                  <label className="stack">
+                    {copy.senderWebsite}
+                    <input value={senderWebsite} onChange={(event) => setSenderWebsite(event.target.value)} />
+                  </label>
+                </div>
               </div>
-              <div>
-                <p className="label">{copy.project}</p>
-                <p>{projectName || "-"}</p>
+            </details>
+
+            <details>
+              <summary>{copy.brandingSection}</summary>
+              <div className="stack invoiceSectionBody">
+                <label className="stack">
+                  {copy.logo}
+                  <input type="file" accept="image/*" onChange={(event) => onImageSelect(event, setLogoDataUrl)} />
+                  {logoDataUrl && (
+                    <div className="row">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={logoDataUrl} alt="" style={{ maxHeight: 38 }} />
+                      <button type="button" className="secondary" onClick={() => setLogoDataUrl("")}>
+                        {copy.clearImage}
+                      </button>
+                    </div>
+                  )}
+                </label>
+                <label className="stack">
+                  {copy.signature}
+                  <input type="file" accept="image/*" onChange={(event) => onImageSelect(event, setSignatureDataUrl)} />
+                  {signatureDataUrl && (
+                    <div className="row">
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={signatureDataUrl} alt="" style={{ maxHeight: 38 }} />
+                      <button type="button" className="secondary" onClick={() => setSignatureDataUrl("")}>
+                        {copy.clearImage}
+                      </button>
+                    </div>
+                  )}
+                </label>
               </div>
+            </details>
+
+            <p>
+              {reduction ? copy.rotRutCustomerPays : copy.total}:{" "}
+              <strong>{formatMoney(customerPays, currency, numberLocale)}</strong>
+            </p>
+            <div className="row">
+              <button type="submit" disabled={saving}>
+                {saving ? copy.savingInvoice : copy.saveInvoice}
+              </button>
             </div>
-
-            <div className="invoicePartyGrid">
-              <div>
-                <p className="label">{copy.from}</p>
-                <p>
-                  <strong>{senderName || defaults.businessName}</strong>
-                </p>
-                {senderAddress && <p>{senderAddress}</p>}
-                {senderOrg && <p>{senderOrg}</p>}
-                {senderEmail && <p>{senderEmail}</p>}
-                {senderPhone && <p>{senderPhone}</p>}
-              </div>
-              <div>
-                <p className="label">{copy.to}</p>
-                <p>
-                  <strong>{customer.name || "-"}</strong>
-                </p>
-                {customerAddressPreview && <p>{customerAddressPreview}</p>}
-                {customer.email && <p>{customer.email}</p>}
-              </div>
-            </div>
-
-            <div className="tableWrap invoicesTableWrap">
-              <table>
-                <thead>
-                  <tr>
-                    <th>{copy.description}</th>
-                    <th>{copy.units}</th>
-                    <th>{copy.vatAmount}</th>
-                    <th>{copy.total}</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {computed.items.map((item, index) => (
-                    <tr key={`${index}-${item.description}`}>
-                      <td>{item.description}</td>
-                      <td>{item.quantity}</td>
-                      <td>{formatMoney(item.vatAmount, currency, numberLocale)}</td>
-                      <td>{formatMoney(item.totalAmount, currency, numberLocale)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-
-            <div className="invoiceTotals">
-              <p>
-                {copy.subtotal}: <strong>{formatMoney(computed.subtotal, currency, numberLocale)}</strong>
-              </p>
-              <p>
-                {copy.vatAmount}: <strong>{formatMoney(computed.vatAmount, currency, numberLocale)}</strong>
-              </p>
-              <p>
-                {reduction ? copy.totalInclVat : copy.total}:{" "}
-                <strong>{formatMoney(computed.grossAmount, currency, numberLocale)}</strong>
-              </p>
-              {reduction && (
-                <>
-                  <p>
-                    {copy.rotRutLabour}: <strong>{formatMoney(reduction.labourAmount, currency, numberLocale)}</strong>
-                  </p>
-                  <p>
-                    {copy.rotRutReduction(rotRutWord, Math.round(reduction.rate * 100))}:{" "}
-                    <strong>{formatMoney(-reduction.deduction, currency, numberLocale)}</strong>
-                  </p>
-                  <p>
-                    {copy.total}: <strong>{formatMoney(customerPays, currency, numberLocale)}</strong>
-                  </p>
-                </>
-              )}
-            </div>
-
-            {notes && <p className="invoiceNote">{notes}</p>}
-
-            <div className="invoicePayment">
-              <h4>{copy.paymentSection}</h4>
-              <p>
-                {copy.total}: <strong>{formatMoney(customerPays, currency, numberLocale)}</strong>
-                {effectiveDueDate ? `, ${copy.dueDate.toLowerCase()} ${effectiveDueDate}` : ""}
-              </p>
-              {reduction && (
-                <p className="note">{copy.rotRutPreviewNote(formatMoney(reduction.deduction, currency, numberLocale))}</p>
-              )}
-              {defaults.paymentLines.map((line) => (
-                <p key={line.label}>
-                  {line.label}: {line.value}
-                </p>
-              ))}
-              <p className="note">{copy.ocrAuto}</p>
-              {paymentDetails && <p>{paymentDetails}</p>}
-            </div>
-
-            {signatureDataUrl && (
-              <div className="invoiceSignatureRow">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img className="invoiceSignature" src={signatureDataUrl} alt="" />
+            {error && <p className="error">{error}</p>}
+            {lastSaved && (
+              <div className="stack">
+                <p className="success">{copy.invoiceSaved(lastSaved.invoiceNumber)}</p>
+                <InvoiceActions locale={locale} invoice={lastSaved} variant="row" />
               </div>
             )}
-          </div>
-        </aside>
-      </section>
+          </form>
+
+          <aside className="invoicePreview card">
+            <div className="invoicePreviewActions">
+              <h2>{copy.previewTitle}</h2>
+            </div>
+
+            <div className="invoicePaper">
+              <div className="invoicePaperHeader">
+                <div>
+                  <h3>{copy.invoiceWord}</h3>
+                  <p>{effectiveInvoiceNumber || "-"}</p>
+                </div>
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                {logoDataUrl ? <img className="invoiceLogo" src={logoDataUrl} alt="" /> : null}
+              </div>
+
+              <div className="invoiceMetaGrid">
+                <div>
+                  <p className="label">{copy.issueDate}</p>
+                  <p>{issueDate || "-"}</p>
+                </div>
+                <div>
+                  <p className="label">{copy.dueDate}</p>
+                  <p>{effectiveDueDate || "-"}</p>
+                </div>
+                <div>
+                  <p className="label">{copy.project}</p>
+                  <p>{projectName || "-"}</p>
+                </div>
+              </div>
+
+              <div className="invoicePartyGrid">
+                <div>
+                  <p className="label">{copy.from}</p>
+                  <p>
+                    <strong>{senderName || defaults.businessName}</strong>
+                  </p>
+                  {senderAddress && <p>{senderAddress}</p>}
+                  {senderOrg && <p>{senderOrg}</p>}
+                  {senderEmail && <p>{senderEmail}</p>}
+                  {senderPhone && <p>{senderPhone}</p>}
+                </div>
+                <div>
+                  <p className="label">{copy.to}</p>
+                  <p>
+                    <strong>{customer.name || "-"}</strong>
+                  </p>
+                  {customerAddressPreview && <p>{customerAddressPreview}</p>}
+                  {customer.email && <p>{customer.email}</p>}
+                </div>
+              </div>
+
+              <div className="tableWrap invoicesTableWrap">
+                <table>
+                  <thead>
+                    <tr>
+                      <th>{copy.description}</th>
+                      <th>{copy.units}</th>
+                      <th>{copy.vatAmount}</th>
+                      <th>{copy.total}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {computed.items.map((item, index) => (
+                      <tr key={`${index}-${item.description}`}>
+                        <td>{item.description}</td>
+                        <td>{item.quantity}</td>
+                        <td>{formatMoney(item.vatAmount, currency, numberLocale)}</td>
+                        <td>{formatMoney(item.totalAmount, currency, numberLocale)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="invoiceTotals">
+                <p>
+                  {copy.subtotal}: <strong>{formatMoney(computed.subtotal, currency, numberLocale)}</strong>
+                </p>
+                <p>
+                  {copy.vatAmount}: <strong>{formatMoney(computed.vatAmount, currency, numberLocale)}</strong>
+                </p>
+                <p>
+                  {reduction ? copy.totalInclVat : copy.total}:{" "}
+                  <strong>{formatMoney(computed.grossAmount, currency, numberLocale)}</strong>
+                </p>
+                {reduction && (
+                  <>
+                    <p>
+                      {copy.rotRutLabour}: <strong>{formatMoney(reduction.labourAmount, currency, numberLocale)}</strong>
+                    </p>
+                    <p>
+                      {copy.rotRutReduction(rotRutWord, Math.round(reduction.rate * 100))}:{" "}
+                      <strong>{formatMoney(-reduction.deduction, currency, numberLocale)}</strong>
+                    </p>
+                    <p>
+                      {copy.total}: <strong>{formatMoney(customerPays, currency, numberLocale)}</strong>
+                    </p>
+                  </>
+                )}
+              </div>
+
+              {notes && <p className="invoiceNote">{notes}</p>}
+
+              <div className="invoicePayment">
+                <h4>{copy.paymentSection}</h4>
+                <p>
+                  {copy.total}: <strong>{formatMoney(customerPays, currency, numberLocale)}</strong>
+                  {effectiveDueDate ? `, ${copy.dueDate.toLowerCase()} ${effectiveDueDate}` : ""}
+                </p>
+                {reduction && (
+                  <p className="note">{copy.rotRutPreviewNote(formatMoney(reduction.deduction, currency, numberLocale))}</p>
+                )}
+                {defaults.paymentLines.map((line) => (
+                  <p key={line.label}>
+                    {line.label}: {line.value}
+                  </p>
+                ))}
+                <p className="note">{copy.ocrAuto}</p>
+                {paymentDetails && <p>{paymentDetails}</p>}
+              </div>
+
+              {signatureDataUrl && (
+                <div className="invoiceSignatureRow">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img className="invoiceSignature" src={signatureDataUrl} alt="" />
+                </div>
+              )}
+            </div>
+          </aside>
+        </section>
+      )}
 
       <article className="card" id="invoice-filters">
         <form className="row" method="get" style={{ alignItems: "flex-end" }}>

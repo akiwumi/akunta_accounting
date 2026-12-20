@@ -119,22 +119,85 @@ model TaxEvent {
   @@index([businessId, eventDate])
 }
 
+/// One line of a bank statement for account 1930 (bankavstämning). Not a
+/// bookkeeping record: it points at the verification that books it.
 model BankStatementLine {
-  id                   String    @id @default(cuid())
+  id                   String           @id @default(cuid())
   businessId           String
+  /// The import the line came from. Empty for a line added by hand.
+  importBatchId        String?
   txnDate              DateTime
   bookingDate          DateTime?
   description          String
-  amount               Decimal   @db.Decimal(18, 2)
-  currency             String    @default("SEK")
+  /// Payer or payee, when the bank gives it apart from the text.
+  counterparty         String?
+  /// OCR number, invoice number or other payment reference.
+  reference            String?
+  amount               Decimal          @db.Decimal(18, 2)
+  /// Account balance after this line, when the statement shows it.
+  balanceAfter         Decimal?         @db.Decimal(18, 2)
+  currency             String           @default("SEK")
   externalId           String?
-  matchedTransactionId String?
-  status               String    @default("UNMATCHED")
-  createdAt            DateTime  @default(now())
-  business             Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  /// Fingerprint that lets a re-imported line be skipped.
+  dedupeKey            String?
+  matchedTransactionId String?          @unique
+  /// UNMATCHED | MATCHED | IGNORED
+  status               String           @default("UNMATCHED")
+  /// How a MATCHED line was settled: TRANSACTION | INVOICE | RECEIPT | BOOKED
+  matchKind            String?
+  matchedInvoiceId     String?
+  matchedReceiptId     String?
+  ignoreReason         String?
+  resolvedAt           DateTime?
+  resolvedByUserId     String?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+  business             Business         @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  importBatch          BankImportBatch? @relation(fields: [importBatchId], references: [id], onDelete: SetNull)
 
+  @@unique([businessId, dedupeKey])
   @@index([businessId, status])
   @@index([businessId, txnDate])
+  @@index([importBatchId])
+}
+
+/// The closing balance a bank statement shows for a date, entered by the user or read from the file.
+model BankStatementBalance {
+  id              String   @id @default(cuid())
+  businessId      String
+  accountCode     String   @default("1930")
+  balanceDate     DateTime
+  closingBalance  Decimal  @db.Decimal(18, 2)
+  /// MANUAL | FILE
+  source          String   @default("MANUAL")
+  importBatchId   String?
+  createdByUserId String?
+  createdAt       DateTime @default(now())
+  business        Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@index([businessId, balanceDate])
+}
+
+/// Remembered choice: bank text with these words is booked this way next time.
+model BankRule {
+  id          String   @id @default(cuid())
+  businessId  String
+  /// Normalised words from the bank text, for example "spotify".
+  pattern     String
+  /// IN (money received) or OUT (money paid)
+  flow        String
+  /// The plain-language choice, for example "purchase" or "bank_fee".
+  kind        String
+  accountCode String
+  vatRate     Decimal  @default(0) @db.Decimal(9, 6)
+  timesUsed   Int      @default(1)
+  lastUsedAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, pattern, flow])
+  @@index([businessId])
 }
 
 model Business {
@@ -195,6 +258,8 @@ model Business {
   auditLogs                   AuditLog[]
   bankImports                 BankImportBatch[]
   bankStatementLines          BankStatementLine[]
+  bankStatementBalances       BankStatementBalance[]
+  bankRules                   BankRule[]
   countryTaxProfile           CountryTaxProfile?
   customers                   Customer[]
   employees                   Employee[]
@@ -224,16 +289,32 @@ model Subscription {
   stripeSubscriptionId String?   @unique
   stripePriceId        String?
   plan                 String    @default("free")
-  status               String    @default("active")
+  /// Stripe subscription status, or "none" while no Stripe subscription exists.
+  status               String    @default("none")
+  /// "month" or "year", from the subscription's price.
+  billingInterval      String?
   currentPeriodStart   DateTime?
   currentPeriodEnd     DateTime?
   cancelAtPeriodEnd    Boolean   @default(false)
   trialEndsAt          DateTime?
+  paymentFailedAt      DateTime?
+  /// `created` of the newest Stripe event applied, so older deliveries never overwrite newer state.
+  lastStripeEventAt    DateTime?
   createdAt            DateTime  @default(now())
   updatedAt            DateTime  @updatedAt
   business             Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
 
   @@index([businessId])
+}
+
+/// Every Stripe webhook event applied, so a redelivery is not applied twice.
+model StripeWebhookEvent {
+  id          String   @id
+  type        String
+  businessId  String?
+  processedAt DateTime @default(now())
+
+  @@index([processedAt])
 }
 
 model Payslip {
@@ -271,6 +352,9 @@ model EmployerDeclaration {
   responseJson String?
   externalRef  String?
   submittedAt  DateTime?
+  /// Verification that books the payment of tax and contributions to Skatteverket.
+  paymentTransactionId String?  @unique
+  paidAt       DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
   business     Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
@@ -494,6 +578,15 @@ model Invoice {
   rotRutPaidOutAt           DateTime?
   /// Ledger entry for the payout received from Skatteverket.
   rotRutPayoutTransactionId String?           @unique
+  /// "fakturametoden": booked when issued (lib/invoices/accrual.ts). Null or "kontantmetoden": booked when paid.
+  /// Set when the invoice is created, so a later change of method never rewrites how it is booked.
+  ledgerMethod              String?
+  /// Foreign currency under fakturametoden: the rate to SEK the receivable was booked at.
+  fxRateToSek               Decimal?          @db.Decimal(18, 8)
+  /// Konstaterad kundförlust: the part of the customer's debt written off, and the day.
+  writtenOffAmount          Decimal           @default(0) @db.Decimal(18, 2)
+  writtenOffAt              DateTime?
+  ledgerEntries             InvoiceLedgerEntry[]
   recurringInvoiceId        String?
   recurringInvoice          RecurringInvoice? @relation(fields: [recurringInvoiceId], references: [id])
   quote                     Quote?
@@ -581,6 +674,24 @@ model InvoicePayment {
   @@index([businessId, paymentDate])
 }
 
+/// Fakturametoden: the ledger entries that belong to an invoice besides its payments, refunds
+/// (CreditNote.transactionId) and Skatteverket's payout (Invoice.rotRutPayoutTransactionId).
+model InvoiceLedgerEntry {
+  id            String   @id @default(cuid())
+  businessId    String
+  invoiceId     String
+  /// The Transaction. No foreign key, like Invoice.rotRutPayoutTransactionId: a booked entry is never deleted.
+  transactionId String   @unique
+  /// ISSUE (one per VAT rate) | CREDIT (one per VAT rate, creditNoteId set) | BAD_DEBT
+  kind          String
+  creditNoteId  String?
+  createdAt     DateTime @default(now())
+  invoice       Invoice  @relation(fields: [invoiceId], references: [id], onDelete: Cascade)
+
+  @@index([invoiceId])
+  @@index([businessId, kind])
+}
+
 model CreditNote {
   id               String       @id @default(cuid())
   businessId       String
@@ -624,9 +735,19 @@ model BankImportBatch {
   importedRows Int
   acceptedRows Int
   rejectedRows Int
+  /// Lines skipped because they had been imported before.
+  duplicateRows Int                @default(0)
+  /// CSV | XLSX | CAMT053
+  format        String             @default("CSV")
+  /// Bank recognised from the file layout, when it could be.
+  bankName      String?
+  accountIban   String?
+  periodStart   DateTime?
+  periodEnd     DateTime?
   createdAt    DateTime        @default(now())
   business     Business        @relation(fields: [businessId], references: [id], onDelete: Cascade)
   rows         BankImportRow[]
+  lines         BankStatementLine[]
 
   @@index([businessId, createdAt])
 }
@@ -712,7 +833,26 @@ model Employee {
   taxTable                 String?
   preliminaryTaxRate       Decimal           @default(0.30) @db.Decimal(9, 6)
   employerContributionRate Decimal           @default(0.3142) @db.Decimal(9, 6)
-  pensionRate              Decimal           @default(0.045) @db.Decimal(9, 6)
+  pensionRate              Decimal           @default(0) @db.Decimal(9, 6)
+  /// MONTHLY (månadslön) or HOURLY (timlön). Decides 7010 or 7210 and whether holiday pay is paid with each salary.
+  salaryType               String            @default("MONTHLY")
+  monthlySalary            Decimal?          @db.Decimal(18, 2)
+  hourlyRate               Decimal?          @db.Decimal(18, 2)
+  /// TABLE, ADJUSTED_PERCENT, ADJUSTED_AMOUNT, SINK, A_SINK or NO_TAX_CARD. See lib/payroll/rules.ts.
+  taxMode                  String            @default("TABLE")
+  /// Skattetabell column 1-6. Null means: choose from the personnummer (column 1 or 3).
+  taxColumn                Int?
+  /// Jämkning decision: fixed rate (0-1) or fixed amount per month.
+  taxAdjustmentRate        Decimal?          @db.Decimal(9, 6)
+  taxAdjustmentAmount      Decimal?          @db.Decimal(18, 2)
+  taxDecisionReference     String?
+  /// NONE or PERCENT_12 (semesterersättning paid with each salary).
+  holidayPayMode           String            @default("NONE")
+  holidayPayRate           Decimal           @default(0.12) @db.Decimal(9, 6)
+  /// AGI field 245/246. Falls back to the business address.
+  workplaceAddress         String?
+  workplaceCity            String?
+  employmentStart          DateTime?
   bankAccountName          String?
   bankClearingNumber       String?
   bankAccountNumber        String?
@@ -748,6 +888,25 @@ model SalaryEntry {
   pensionRate                Decimal      @db.Decimal(9, 6)
   pensionAmount              Decimal      @db.Decimal(18, 2)
   netSalary                  Decimal      @db.Decimal(18, 2)
+  /// AGI redovisningsperiod: the month the salary is paid.
+  periodYear                 Int?
+  periodMonth                Int?
+  hours                      Decimal?     @db.Decimal(10, 2)
+  hourlyRate                 Decimal?     @db.Decimal(18, 2)
+  holidayPayAmount           Decimal      @default(0) @db.Decimal(18, 2)
+  taxableMileageAmount       Decimal      @default(0) @db.Decimal(18, 2)
+  taxableTravelAmount        Decimal      @default(0) @db.Decimal(18, 2)
+  taxFreeMileageAmount       Decimal      @default(0) @db.Decimal(18, 2)
+  taxFreeTravelAmount        Decimal      @default(0) @db.Decimal(18, 2)
+  /// Of preliminaryTaxAmount, the part withheld on the bonus as an engångsbelopp.
+  oneOffTaxAmount            Decimal      @default(0) @db.Decimal(18, 2)
+  taxMode                    String?
+  taxTable                   String?
+  taxColumn                  Int?
+  /// FULL, YOUTH, PENSIONER or NONE, from the personnummer and the payment month.
+  contributionCategory       String?
+  /// Plain-language explanation of how tax and contributions were worked out, as JSON.
+  calculationJson            String?
   status                     String       @default("DRAFT")
   approvedAt                 DateTime?
   paidAt                     DateTime?
@@ -763,6 +922,36 @@ model SalaryEntry {
   @@index([businessId, payrollDate])
   @@index([employeeId, payrollDate])
   @@index([businessId, status])
+  @@index([businessId, periodYear, periodMonth])
+}
+
+/// Skatteverket's monthly tax tables (allmänna tabeller, månadslön), imported
+/// from open data by lib/payroll/tax-tables.ts. Shared by every business.
+model TaxTableRow {
+  id          String @id @default(cuid())
+  year        Int
+  tableNumber Int
+  /// "B": the columns are kronor. "P": the columns are percent of the whole income.
+  kind        String
+  incomeFrom  Int
+  incomeTo    Int?
+  column1     Int?
+  column2     Int?
+  column3     Int?
+  column4     Int?
+  column5     Int?
+  column6     Int?
+  column7     Int?
+
+  @@unique([year, tableNumber, incomeFrom])
+  @@index([year, tableNumber, incomeFrom])
+}
+
+model TaxTableImport {
+  year       Int      @id
+  rowCount   Int
+  source     String
+  importedAt DateTime @default(now())
 }
 
 model EmployeeExpense {
